@@ -27,7 +27,10 @@ DASHBOARD_RESOLVER="/usr/share/wazuh-dashboard/bin/resolve-credentials"
 INDEXER_CONF="/etc/wazuh-indexer"
 MANAGER_CONF="/etc/wazuh-manager"
 DASHBOARD_CONF="/etc/wazuh-dashboard"
-INDEXER_INTERNAL_USERS="${INDEXER_CONF}/opensearch-security/internal_users.yml"
+# Security plugin configuration directories, in order of preference. The indexer built from the
+# wazuh-indexer-security fork reads its configuration from wazuh-indexer-security/ and ignores
+# opensearch-security/, which is only the directory of packages built before the fork.
+INDEXER_SECURITY_CONF_DIRS=("${INDEXER_CONF}/wazuh-indexer-security" "${INDEXER_CONF}/opensearch-security")
 INDEXER_MARKER="/var/lib/wazuh-indexer/.initialized"
 MANAGER_RBAC_DB="${MANAGER_HOME}/api/configuration/security/rbac.db"
 MANAGER_KEYSTORE_DIR="${MANAGER_HOME}/queue/keystore"
@@ -72,9 +75,20 @@ for dir in "${MANAGER_KEYSTORE_DIR}" \
         leftovers+=("${dir} (not empty)")
     fi
 done
-for key in WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD; do
-    grep -q "\${${key}}" "${INDEXER_INTERNAL_USERS}" || leftovers+=("${INDEXER_INTERNAL_USERS} (no \${${key}} placeholder)")
+indexer_internal_users=""
+for dir in "${INDEXER_SECURITY_CONF_DIRS[@]}"; do
+    if [ -f "${dir}/internal_users.yml" ]; then
+        indexer_internal_users="${dir}/internal_users.yml"
+        break
+    fi
 done
+if [ -z "${indexer_internal_users}" ]; then
+    leftovers+=("internal_users.yml (not found in ${INDEXER_SECURITY_CONF_DIRS[*]})")
+else
+    for key in WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD; do
+        grep -q "\${${key}}" "${indexer_internal_users}" || leftovers+=("${indexer_internal_users} (no \${${key}} placeholder)")
+    done
+fi
 # The manager's indexer-ca.pem is the indexer's CA, imported from the indexer's export/.
 # indexer-connector*.pem is the client pair an older indexer package published for the manager: it
 # stays in the list so an image built from such a package still fails if the pair survives the purge.
