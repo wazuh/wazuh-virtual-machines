@@ -5,6 +5,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1091](https://github.com/wazuh/wazuh-virtual-machines/issues/1091) | Document the Wazuh indexer setup configuration file in the AMI and OVA configuration and upgrade guides |
 | [#1017](https://github.com/wazuh/wazuh-virtual-machines/pull/1017) | Check the signature of the Wazuh packages before installing them in the AMI and OVA, with `--skip-signature-check` for unsigned development packages |
 | [#991](https://github.com/wazuh/wazuh-virtual-machines/issues/991) | Add AMI dashboard access instructions and link the official upgrade, configuration and password management guides |
 | [#957](https://github.com/wazuh/wazuh-virtual-machines/issues/957) | Provision the agent listener certificate in the OVA and AMI, and reissue it at first boot |
@@ -37,6 +38,10 @@
 
 | Issue | Comment |
 | - | - |
+| [#1109](https://github.com/wazuh/wazuh-virtual-machines/issues/1109) | Read `internal_users.yml` from the `wazuh-indexer-security` configuration directory, falling back to `opensearch-security`, when purging the build credentials of the AMI and OVA |
+| [#1090](https://github.com/wazuh/wazuh-virtual-machines/issues/1090) | Move the migration from 4.x out of `upgrade.md` to its own page, `migration.md`, with the new VM and same VM paths for the AMI and the OVA, so the upgrade page covers only upgrades between 5.x releases |
+| [#1085](https://github.com/wazuh/wazuh-virtual-machines/issues/1085) | Align the OVA and AMI with the removal of the manager's indexer client certificate: the manager imports only the indexer's CA and password, and the build check keeps rejecting an `indexer-connector*.pem` left by an older package |
+| [#1086](https://github.com/wazuh/wazuh-virtual-machines/pull/1086) | Describe the 5.0.0 product in the docs and the builder comments without the pre-release chronology and pin the links to other Wazuh repositories to `v5.0.0` |
 | [#1051](https://github.com/wazuh/wazuh-virtual-machines/issues/1051) | Align the docs with the 5.0.0 code and packages (upgrade and 4.x migration paths, dashboard certificate reissue, README), and disable the first-boot units before removing them |
 | [#1039](https://github.com/wazuh/wazuh-virtual-machines/issues/1039) | Adapt the AMI and OVA to the 5.0.0 RC 2 per-package credentials: manager configuration in `/etc/wazuh-manager`, passwords read from each package's `export/credentials.env`, the pre-start reason logged when a first-boot service does not start, each package issuing its own certificates on first boot, and the certs and passwords tools no longer used or provisioned |
 | [#1015](https://github.com/wazuh/wazuh-virtual-machines/issues/1015) | Name the release and its production download URL in the stage OVA metadata, mark development builds with `-dev`, remove the stage from the OVA console banner, and set the VirtualBox guest OS type to Fedora (64-bit) |
@@ -96,6 +101,9 @@
 
 | Issue | Comment |
 | - | - |
+| [#1105](https://github.com/wazuh/wazuh-virtual-machines/issues/1105) | Show the VM address in the OVA console banner, and explain in the OVA docs why the VirtualBox graphics controller is still set by hand |
+| [#1076](https://github.com/wazuh/wazuh-virtual-machines/issues/1076) | Fix the OVA workflow inputs in the docs (`wazuh_package_type` values `prod`, `pre-prod` and `dev`, and `ova_revision` examples `1` and `0`), the Python version required for development and the dependencies and deleted indexes listed for the OVA configurers |
+| [#1064](https://github.com/wazuh/wazuh-virtual-machines/issues/1064) | Wait for the instance's network address before the AMI first boot issues the certificates, and retry `ec2-metadata` for a bounded time, continuing with the local addresses and a warning if it keeps failing |
 | [#1059](https://github.com/wazuh/wazuh-virtual-machines/pull/1059) | Fixing integration tests |
 | [#1049](https://github.com/wazuh/wazuh-virtual-machines/issues/1049) | Run the indexer heap service only on the first boot of the AMI and OVA, before the Wazuh indexer starts, so a heap changed later in `jvm.options` is kept |
 | [#1021](https://github.com/wazuh/wazuh-virtual-machines/issues/1021) | Show the Wazuh version in the AMI and OVA SSH login banners: the AMI reads the installed version when the MOTD is regenerated, and the OVA writes it at build time |

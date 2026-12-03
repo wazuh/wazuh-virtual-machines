@@ -1,10 +1,10 @@
 #!/bin/bash
 # Removes every credential, certificate and CA the image build generated, so that no two instances
-# deployed from a published AMI or OVA share any of them (wazuh-virtual-machines#973).
+# deployed from a published AMI or OVA share any of them.
 #
 # The Wazuh 5.0 packages resolve their own credentials in their postinst (`resolve-credentials
 # --install`): each mints its own CA in /etc/<package>/ca/, issues its pairs, publishes what its
-# peers need in /etc/<package>/export/ and imports its peers' (wazuh/internal-devel-requests#7048).
+# peers need in /etc/<package>/export/ and imports its peers'.
 # Each package ships `resolve-credentials --clear` for exactly this case: it removes what that
 # package made, so the next `--install` -- the first boot of the deployed instance -- starts from
 # nothing.
@@ -27,7 +27,10 @@ DASHBOARD_RESOLVER="/usr/share/wazuh-dashboard/bin/resolve-credentials"
 INDEXER_CONF="/etc/wazuh-indexer"
 MANAGER_CONF="/etc/wazuh-manager"
 DASHBOARD_CONF="/etc/wazuh-dashboard"
-INDEXER_INTERNAL_USERS="${INDEXER_CONF}/opensearch-security/internal_users.yml"
+# Security plugin configuration directories, in order of preference. The indexer built from the
+# wazuh-indexer-security fork reads its configuration from wazuh-indexer-security/ and ignores
+# opensearch-security/, which is only the directory of packages built before the fork.
+INDEXER_SECURITY_CONF_DIRS=("${INDEXER_CONF}/wazuh-indexer-security" "${INDEXER_CONF}/opensearch-security")
 INDEXER_MARKER="/var/lib/wazuh-indexer/.initialized"
 MANAGER_RBAC_DB="${MANAGER_HOME}/api/configuration/security/rbac.db"
 MANAGER_KEYSTORE_DIR="${MANAGER_HOME}/queue/keystore"
@@ -60,7 +63,7 @@ rm -f "${MANAGER_API_JWT_PRIVATE}" "${MANAGER_API_JWT_PUBLIC}"
 
 echo "Verifying that nothing resolved at build time is left"
 leftovers=()
-# No package uses /etc/wazuh since RC 2; one left behind would be an older package's.
+# Each package keeps its files in its own directory; /etc/wazuh belongs to the 4.x layout.
 [ -e /etc/wazuh ] && leftovers+=("/etc/wazuh")
 [ -e "${INDEXER_MARKER}" ] && leftovers+=("${INDEXER_MARKER}")
 [ -e "${MANAGER_RBAC_DB}" ] && leftovers+=("${MANAGER_RBAC_DB}")
@@ -72,11 +75,23 @@ for dir in "${MANAGER_KEYSTORE_DIR}" \
         leftovers+=("${dir} (not empty)")
     fi
 done
-for key in WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD; do
-    grep -q "\${${key}}" "${INDEXER_INTERNAL_USERS}" || leftovers+=("${INDEXER_INTERNAL_USERS} (no \${${key}} placeholder)")
+indexer_internal_users=""
+for dir in "${INDEXER_SECURITY_CONF_DIRS[@]}"; do
+    if [ -f "${dir}/internal_users.yml" ]; then
+        indexer_internal_users="${dir}/internal_users.yml"
+        break
+    fi
 done
-# The manager's indexer-ca.pem and indexer-connector*.pem are the pair the indexer issued it (D5),
-# imported from the indexer's export/.
+if [ -z "${indexer_internal_users}" ]; then
+    leftovers+=("internal_users.yml (not found in ${INDEXER_SECURITY_CONF_DIRS[*]})")
+else
+    for key in WAZUH_INDEXER_ADMIN_PASSWORD WAZUH_INDEXER_KIBANASERVER_PASSWORD WAZUH_INDEXER_MANAGER_PASSWORD; do
+        grep -q "\${${key}}" "${indexer_internal_users}" || leftovers+=("${indexer_internal_users} (no \${${key}} placeholder)")
+    done
+fi
+# The manager's indexer-ca.pem is the indexer's CA, imported from the indexer's export/.
+# indexer-connector*.pem is the client pair an older indexer package published for the manager: it
+# stays in the list so an image built from such a package still fails if the pair survives the purge.
 for cert in "${INDEXER_CONF}"/certs/* "${DASHBOARD_CONF}"/certs/* \
             "${MANAGER_CONF}"/certs/remoted*.pem "${MANAGER_CONF}"/certs/apid*.pem \
             "${MANAGER_CONF}"/certs/root-ca.pem "${MANAGER_CONF}"/certs/indexer-ca.pem \
