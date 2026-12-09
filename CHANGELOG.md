@@ -20,6 +20,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#917](https://github.com/wazuh/wazuh-virtual-machines/pull/917) | Fail the AMI builder early when the AMI name is already in use |
 
 ## Prior versions
 
