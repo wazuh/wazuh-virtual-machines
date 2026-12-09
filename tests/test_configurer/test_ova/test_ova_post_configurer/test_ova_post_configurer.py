@@ -1,8 +1,10 @@
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
 
+from configurer.core.utils import indexer_request_command, purge_build_credentials_command
 from configurer.ova.ova_post_configurer.ova_post_configurer import (
     SCRIPTS_PATH,
     STATIC_PATH,
@@ -14,7 +16,9 @@ from configurer.ova.ova_post_configurer.ova_post_configurer import (
     configure_ssh,
     configure_sshd,
     delete_wazuh_indexes,
+    purge_build_credentials,
     enable_fips,
+    generalize_image,
     main,
     post_conf_change_ssh_crypto_policies,
     post_conf_clean,
@@ -23,6 +27,7 @@ from configurer.ova.ova_post_configurer.ova_post_configurer import (
     post_conf_delete_generated_network_files,
     set_hostname,
     steps_clean,
+    grow_root_filesystem,
     steps_system_config,
     update_jvm_heap,
 )
@@ -52,6 +57,17 @@ def mock_os_remove():
 def mock_shutil_copy():
     with patch("shutil.copy") as mock_copy:
         yield mock_copy
+
+
+def test_grow_root_filesystem(mock_run_command):
+    mock_run_command.return_value = (["/dev/sda1  50G"], [""], [0])
+    grow_root_filesystem()
+
+    growpart_cmd = mock_run_command.call_args_list[0].args[0]
+    assert growpart_cmd.startswith("growpart ")
+    assert "findmnt -no SOURCE /" in growpart_cmd
+    mock_run_command.assert_any_call("xfs_growfs /", check=True)
+    mock_run_command.assert_any_call("df -h /", output=True)
 
 
 def test_set_hostname(mock_run_command):
@@ -213,6 +229,7 @@ def test_configure_sshd_str_is_converted_to_path(mock_modify_file):
     assert call_path == Path("/etc/ssh/sshd_config")
 
 
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.grow_root_filesystem")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.set_hostname")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.add_wazuh_starter_service")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.update_jvm_heap")
@@ -228,11 +245,14 @@ def test_steps_system_config(
     mock_update_jvm_heap,
     mock_add_wazuh_starter_service,
     mock_set_hostname,
+    mock_grow_root_filesystem,
     mock_run_command,
 ):
-    mock_json_load.return_value = {"version": "5.0.0", "stage": "alpha0"}
+    mock_json_load.return_value = {"version": "5.0.1", "stage": "alpha0"}
 
     steps_system_config()
+
+    mock_grow_root_filesystem.assert_called_once()
 
     mock_run_command.assert_any_call("yum upgrade -y")
 
@@ -244,12 +264,35 @@ def test_steps_system_config(
 
     mock_add_wazuh_starter_service.assert_called_once()
 
-    mock_run_command.assert_any_call("echo 'root:wazuh' | chpasswd")
+    assert not any("chpasswd" in str(c) for c in mock_run_command.call_args_list)
 
     mock_set_hostname.assert_called_once()
 
     mock_open_file.assert_any_call("VERSION.json")
-    mock_run_command.assert_any_call(f"sudo bash {SCRIPTS_PATH}/messages.sh no 5.0.0-alpha0 wazuh-user")
+    mock_run_command.assert_any_call(f"sudo bash {SCRIPTS_PATH}/messages.sh no 5.0.1 wazuh-user")
+
+
+def test_messages_script_shows_version_in_both_banners(tmp_path):
+    # Run the real messages.sh, with the files it writes redirected to tmp_path
+    script = tmp_path / "messages.sh"
+    (tmp_path / "motd.d").mkdir()
+    script.write_text(
+        (Path(SCRIPTS_PATH) / "messages.sh")
+        .read_text()
+        .replace("/etc/issue", str(tmp_path / "issue"))
+        .replace("/usr/lib/motd.d", str(tmp_path / "motd.d"))
+        .replace("sudo tee -a /etc/profile", f"tee -a {tmp_path / 'profile'}")
+    )
+
+    subprocess.run(["bash", str(script), "no", "5.0.0", "wazuh-user"], capture_output=True, check=True)
+
+    issue = (tmp_path / "issue").read_text()
+    motd = (tmp_path / "motd.d" / "40-wazuh-banner").read_text()
+    assert "Welcome to the Wazuh OVA version 5.0.0\n" in issue
+    assert "Wazuh - 5.0.0" not in issue
+    # agetty replaces \4{eth0} with the VM's address, so the shell must leave the backslash in place
+    assert "Wazuh dashboard: https://\\4{eth0}   User: admin\n" in issue
+    assert "    Welcome to the Wazuh OVA version 5.0.0\n" in motd
 
 
 def test_steps_clean(mock_run_command):
@@ -257,6 +300,9 @@ def test_steps_clean(mock_run_command):
     mock_run_command.assert_called_once_with(
         [
             "rm -f /securityadmin_demo.sh",
+            "rm -f /etc/wazuh-manager/certs/*.pem",
+            "rm -rf /etc/wazuh-indexer/certs/* /etc/wazuh-dashboard/certs/*",
+            "rm -rf ~/wazuh-configure",
             "yum clean all",
             "systemctl daemon-reload",
             "cat /dev/null > ~/.bash_history && history -c",
@@ -531,37 +577,75 @@ def test_configure_ssh_skips_conf_files_when_no_sshd_config_d(
 
 
 def test_delete_wazuh_indexes(mock_run_command):
+    mock_run_command.return_value = (["200"], [""], [0])
     delete_wazuh_indexes()
 
-    expected_calls = [
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/wazuh-*' -k"),
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/_data_stream/*' -k"),
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/.wazuh-cti-consumers' -k"),
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/.wazuh-threatintel-vulnerabilities-*' -k"),
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/.wazuh-settings' -k"),
-        call("curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/.wazuh-content-manager-jobs' -k"),
+    indexes = [
+        "wazuh-*",
+        "_data_stream/*",
+        ".wazuh-cti-consumers",
+        ".wazuh-threatintel-vulnerabilities-*",
+        ".wazuh-settings",
+        ".wazuh-content-manager-jobs",
     ]
+    expected_calls = [call(indexer_request_command(method="DELETE", path=index), output=True) for index in indexes]
 
     mock_run_command.assert_has_calls(expected_calls, any_order=False)
     assert mock_run_command.call_count == 6
+    # The admin password comes from /etc/wazuh-indexer/export/credentials.env, through curl's stdin.
+    assert not any("admin:admin" in c.args[0] for c in mock_run_command.call_args_list)
 
 
+def test_delete_wazuh_indexes_fails_on_unauthorized(mock_run_command):
+    # A missing or wrong credentials.env must not ship the build indexes silently.
+    mock_run_command.return_value = (["401"], [""], [0])
+
+    with pytest.raises(RuntimeError, match=r"Error removing index wazuh-\* \(HTTP 401\)"):
+        delete_wazuh_indexes()
+
+
+def test_purge_build_credentials(mock_run_command):
+    mock_run_command.return_value = (["Build-time credentials, certificates and CA removed"], [""], [0])
+
+    purge_build_credentials()
+
+    mock_run_command.assert_called_once_with(purge_build_credentials_command(), output=True)
+
+
+def test_purge_build_credentials_fail(mock_run_command):
+    mock_run_command.return_value = ([""], ["ERROR: the image still holds material resolved at build time"], [1])
+
+    with pytest.raises(RuntimeError, match="the image still holds material resolved at build time"):
+        purge_build_credentials()
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.generalize_image")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.steps_system_config")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.steps_clean")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.post_conf_create_network_config")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.configure_ssh")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.post_conf_clean")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.delete_wazuh_indexes")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.purge_build_credentials")
 def test_main(
+    mock_purge_build_credentials,
     mock_delete_wazuh_indexes,
     mock_post_conf_clean,
     mock_configure_ssh,
     mock_post_conf_create_network_config,
     mock_steps_clean,
     mock_steps_system_config,
+    mock_generalize_image,
     mock_run_command,
 ):
+    manager = MagicMock()
+    manager.attach_mock(mock_post_conf_clean, "post_conf_clean")
+    manager.attach_mock(mock_generalize_image, "generalize_image")
+
     main()
+
+    # generalize_image expires the build's login, so nothing can run after it.
+    assert manager.mock_calls[-1] == call.generalize_image()
 
     mock_steps_system_config.assert_called_once()
 
@@ -575,14 +659,56 @@ def test_main(
     mock_run_command.assert_any_call(
         [
             "systemctl stop wazuh-indexer wazuh-dashboard",
+            "systemctl disable wazuh-indexer",
             "systemctl disable wazuh-manager",
             "systemctl disable wazuh-agent",
             "systemctl disable wazuh-dashboard",
         ]
     )
 
+    mock_purge_build_credentials.assert_called_once()
     mock_steps_clean.assert_called_once()
 
     mock_post_conf_create_network_config.assert_called_once()
     mock_configure_ssh.assert_called_once()
     mock_post_conf_clean.assert_called_once()
+
+
+def _generalized_root(tmp_path, root_hash="!$6$x", wazuh_user_last_change="0", **extra):
+    for rel, content in {
+        "etc/machine-id": "",
+        "etc/passwd": "root:x:0:0::/root:/bin/bash\nwazuh-user:x:1000:1000::/home/wazuh-user:/bin/bash\n",
+        "etc/shadow": f"root:{root_hash}:20000:0:99999:7:::\nwazuh-user:$6$y:{wazuh_user_last_change}:0:99999:7:::\n",
+        "etc/sudoers.d/wazuh-user": "wazuh-user ALL=(ALL) NOPASSWD: ALL\n",
+        "etc/ssh/sshd_config": "",
+        **extra,
+    }.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(content)
+    return tmp_path
+
+
+@pytest.mark.parametrize("root_hash", ["!$6$x", "*"])
+def test_generalize_image(tmp_path, mock_run_command, root_hash):
+    generalize_image(root=_generalized_root(tmp_path, root_hash=root_hash))
+
+    commands = mock_run_command.call_args.args[0]
+    assert commands[-1] == "chage -d 0 wazuh-user"
+    assert "truncate -s 0 /etc/machine-id" in commands
+    assert "passwd -l root" in commands
+
+
+@pytest.mark.parametrize(
+    "kwargs, error",
+    [
+        ({"home/wazuh-user/.ssh/authorized_keys": "ssh-rsa AAAA vagrant"}, "authorized_keys left"),
+        ({"etc/ssh/ssh_host_ecdsa_key": "key"}, "SSH host keys left"),
+        ({"etc/machine-id": "2871ce847a65"}, "machine-id is not empty"),
+        ({"etc/sudoers.d/90-cloud-init-users": "ec2-user ALL=(ALL) NOPASSWD:ALL\n"}, "ec2-user is still in"),
+        ({"root_hash": "$6$wazuh"}, "root password is not locked"),
+        ({"wazuh_user_last_change": "20000"}, "wazuh-user password is not expired"),
+    ],
+)
+def test_generalize_image_fails_on_leftovers(tmp_path, mock_run_command, kwargs, error):
+    with pytest.raises(RuntimeError, match=error):
+        generalize_image(root=_generalized_root(tmp_path, **kwargs))

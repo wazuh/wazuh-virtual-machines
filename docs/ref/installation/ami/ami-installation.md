@@ -12,7 +12,7 @@ There are two alternatives for deploying a Wazuh instance. You can launch the Wa
     2. **Network Settings**: When selecting the **Security Group**, it must be one with the appropriate settings for your Wazuh instance to guarantee the correct operation. You can create a new security group by choosing **Create new based on seller** settings. This new group will have the appropriate settings by default.
 5. Click **Launch** to start the instance.
 
-Once your instance is successfully launched and a few minutes have elapsed, you can access the Wazuh dashboard.
+Once your instance is successfully launched and a few minutes have elapsed, you can [access the Wazuh dashboard](#access-the-wazuh-dashboard).
 
 ## Deploy an instance using the AWS Management Console
 
@@ -38,4 +38,36 @@ Once your instance is successfully launched and a few minutes have elapsed, you 
 
 11. Click **Launch instances** to complete the process and deploy your instance.
 
-Once your instance is fully configured and ready after a few minutes since launch, you can access the Wazuh dashboard.
+Once your instance is fully configured and ready after a few minutes since launch, you can [access the Wazuh dashboard](#access-the-wazuh-dashboard).
+
+## Access the Wazuh dashboard
+
+Open the Wazuh dashboard in a browser:
+
+```
+URL: https://<instance_ip>
+user: admin
+```
+
+Use the public IP address (or public DNS name) that AWS assigns to the instance, or its private IP address if you are within a VPC without internet access. The security group must allow inbound HTTPS (TCP 443).
+
+There is no default password. On its first boot the instance generates unique passwords for every Wazuh account. The indexer and dashboard ones are in `/etc/wazuh-indexer/export/credentials.env` and the Server API ones in `/etc/wazuh-manager/export/credentials.env` (readable by root only). Connect with SSH and read the `admin` password with:
+
+```bash
+ssh -i "<KEY_PAIR_NAME>" wazuh-user@<instance_ip>
+sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2-
+```
+
+Keep both files: each one is part of its package's state, and the other packages read it. The SSH login banner names both. See [AMI security](../../security/ami/ami-security.md#wazuh-credentials) for the rest of the accounts and how to change a password.
+
+## Enroll agents
+
+Agents enroll with a token the manager mints for the address they will connect to. As root on the instance:
+
+```bash
+/var/wazuh-manager/bin/wazuh-manager-authd --create-enrollment-token --address <instance_ip_or_dns_name>
+```
+
+Pass the token to the agent installer as `WAZUH_ENROLLMENT_TOKEN`, with the same address as the manager. The security group must allow inbound TCP 1517 from the agents (1514 for legacy agents).
+
+The address must be one the manager's certificate names: the instance's private and public IP addresses and DNS names at first boot. Otherwise the mint fails with `ERROR 9025: Enrollment token refused: address not in certificate SAN`. If the address changed after the first boot, reissue the manager certificates first (see [Certificate lifecycle after first boot](../../modules/configurer/post/ami/post-ami.md#certificate-lifecycle-after-first-boot)).

@@ -58,6 +58,11 @@ on:
         required: true
         default: '["latest", "latest", "latest", "latest", "latest"]'
         type: string
+      skip_signature_check:
+        description: 'Install the Wazuh packages without checking their signature. Only for unsigned development packages (e.g. a commit revision in commit_list)'
+        required: false
+        default: false
+        type: boolean
       customizer_debug:
         description: 'Enable debug mode in the AMI customizer'
         required: false
@@ -107,6 +112,10 @@ on:
         type: string
         required: false
         default: '["latest", "latest", "latest", "latest", "latest"]'
+      skip_signature_check:
+        type: boolean
+        required: false
+        default: false
       customizer_debug:
         type: boolean
         required: false
@@ -156,7 +165,9 @@ jobs:
 
     steps:
       - name: View parameters
-        run: echo "${{ toJson(inputs) }}"
+        env:
+          INPUTS_JSON: ${{ toJson(inputs) }}
+        run: printf '%s\n' "$INPUTS_JSON"
 
       - name: Validate Issue URL
         if: inputs.issue != ''
@@ -225,7 +236,7 @@ jobs:
           fi
 
           if [ ${{ inputs.is_stage }} == true ]; then
-            # Stage build: Wazuh_v5.0.0-1_x86_64
+            # Stage build: Wazuh_v5.0.1-1_x86_64
             AMI_NAME="Wazuh_v${WAZUH_VERSION}-${{ inputs.ami_revision }}${ARCH_SUFFIX}"
           else
             # Dev builds: commit versions
@@ -255,12 +266,12 @@ jobs:
 
       - name: Install and set allocator requirements
         run: |
-          pip install -r wazuh-automation/deployability/deps/requirements.txt
+          pip install ./wazuh-automation/deployability/modules/allocation
 
       - name: Execute allocator module that will create the base instance
         id: alloc_vm_ami
         run: |
-          python wazuh-automation/deployability/modules/allocation/main.py --action create --provider aws --size large --composite-name ${{ env.COMPOSITE_NAME }} --working-dir ${{ env.ALLOCATOR_PATH }} \
+          wazuh-allocator --action create --provider aws --size large --composite-name ${{ env.COMPOSITE_NAME }} --working-dir ${{ env.ALLOCATOR_PATH }} \
             --track-output ${{ env.ALLOCATOR_PATH }}/track.yml --inventory-output ${{ env.ALLOCATOR_PATH }}/inventory.yml --instance-name gha_${{ github.run_id }}_ami_build \
             --label-team devops --label-termination-date 1d
           INSTANCE_ID=$(yq '.all.hosts | keys | .[0]' ${{ env.ALLOCATOR_PATH }}/inventory.yml)
@@ -304,7 +315,7 @@ jobs:
       - name: Execute configuration AMI process
         run: |
           source ${{ env.WORKFLOW_VENV }}/bin/activate
-          hatch run dev:run --inventory ${{ env.ALLOCATOR_PATH }}/inventory.yml --packages-url-path ${{ env.LOCAL_ARTIFACT_URLS_FILEPATH }} --execute all-ami ${{ env.ARCH_FLAG }}
+          hatch run dev:run --inventory ${{ env.ALLOCATOR_PATH }}/inventory.yml --packages-url-path ${{ env.LOCAL_ARTIFACT_URLS_FILEPATH }} --execute all-ami ${{ env.ARCH_FLAG }}${{ inputs.skip_signature_check && ' --skip-signature-check' || '' }}
 
       - name: Stop instance
         run: |
@@ -337,6 +348,7 @@ jobs:
           fi
 
       - name: Build AMI from instance
+        id: create_ami
         if: success()
         run: |
           # Create AMI
@@ -407,17 +419,17 @@ jobs:
             --launch-permission "Add=[{UserId=${{ secrets.AWS_ACCOUNT_ID_WAZUH_DEV }}},{UserId=${{ secrets.AWS_ACCOUNT_ID_XDRSIEM_DEV }}}]"
 
       - name: Save AMI ID to artifact
-        if: success() && (inputs.is_pr_check == true || inputs.is_stage == true)
+        if: always() && steps.create_ami.outcome == 'success' && (inputs.is_pr_check == true || (inputs.is_stage == true && success()))
         run: echo "${{ env.AMI_ID }}" > ami_id.txt
 
       - name: Upload AMI ID artifact
-        if: success() && (inputs.is_pr_check == true || inputs.is_stage == true)
+        if: always() && steps.create_ami.outcome == 'success' && (inputs.is_pr_check == true || (inputs.is_stage == true && success()))
         run: |
           aws s3 cp "ami_id.txt" "s3://${{ secrets.CI_DEV_INTERNAL_S3_BUCKET }}/wazuh-virtual-machines/5_AMI_builder/${{ github.run_id }}/ami_id_${{ matrix.arch }}"
 
       - name: Delete allocated VM
         if: always() && steps.alloc_vm_ami.outcome == 'success' && inputs.destroy == true
-        run: python3 wazuh-automation/deployability/modules/allocation/main.py --action delete --track-output ${{ env.ALLOCATOR_PATH }}/track.yml
+        run: wazuh-allocator --action delete --track-output ${{ env.ALLOCATOR_PATH }}/track.yml
 
       - name: Compress Allocator directory
         id: generate_artifacts

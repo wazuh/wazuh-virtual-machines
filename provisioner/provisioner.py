@@ -3,11 +3,18 @@ from dataclasses import dataclass
 import paramiko
 from pydantic import AnyUrl
 
-from generic import exec_command, remote_connection
+from generic import exec_command, exec_command_with_status, remote_connection
 from models import Inventory
-from provisioner.models import CertsInfo, ComponentInfo, PasswordsToolInfo
-from provisioner.utils import Component_arch, Package_manager, Package_type
-from utils import CertificatesComponent, Component, Logger, PasswordToolComponent, RemoteDirectories
+from provisioner.models import ComponentInfo
+from provisioner.utils import (
+    WAZUH_GPG_KEY_FINGERPRINTS,
+    WAZUH_GPG_KEY_URL,
+    Component_arch,
+    Package_manager,
+    Package_type,
+    get_gpg_key_fingerprint,
+)
+from utils import Component, Logger, RemoteDirectories
 
 logger = Logger("Provisioner")
 
@@ -15,25 +22,29 @@ logger = Logger("Provisioner")
 @dataclass
 class Provisioner:
     """
-    A class to handle the provisioning of components, certificates, and dependencies on remote machines.
+    A class to handle the provisioning of components and dependencies on remote machines.
+
+    It provisions no certs tool and no passwords tool: each package resolves its own
+    certificates and passwords (`resolve-credentials`), at build and on first boot, and the indexer
+    package ships both tools (/usr/share/wazuh-indexer/tools/) for the user to rotate them later.
 
     Attributes:
         inventory (Inventory): The ansible inventory to connect to the instance.
-        certs (CertsInfo): Information about certificates (certs_tool and config file).
         components (List[ComponentInfo]): List of Wazuh components to be provisioned.
         arch (Component_arch): The architecture of the components. Default is X86_64.
         package_type (Package_type): The type of package to be used. Default is RPM.
+        skip_signature_check (bool): Install the Wazuh packages without checking their signature. Only
+            meant for unsigned development packages. Default is False.
 
     Properties:
         package_manager (Package_manager): The package manager to be used based on the package type.
     """
 
     inventory: Inventory | None
-    certs: CertsInfo
-    passwords_tool: PasswordsToolInfo
     components: list[ComponentInfo]
     arch: Component_arch = Component_arch.X86_64
     package_type: Package_type = Package_type.RPM
+    skip_signature_check: bool = False
 
     @property
     def package_manager(self):
@@ -44,14 +55,11 @@ class Provisioner:
     @remote_connection
     def provision(self, client: paramiko.SSHClient | None = None) -> None:
         """
-        Provisions the necessary certificates and component packages to the client instance.
+        Provisions the component packages to the client instance.
 
         This method performs the following steps:
         1. Logs the start of the provisioning process.
-        2. Provisions the certs_tool using `certs_tool_provision`.
-        3. Provision the config file using `certs_config_provision`.
-        4. Provisions the password tool using `passwords_tool_provision`.
-        5. Iterates over each component and performs the following:
+        2. Iterates over each component and performs the following:
             a. Logs the start of provisioning for the component.
             b. Provisions dependencies for the component using `dependencies_provision`.
             c. Provisions packages for the component using `packages_provision`.
@@ -60,14 +68,6 @@ class Provisioner:
             client (paramiko.SSHClient, optional): The SSH client to use for provisioning. Defaults to a new instance of `paramiko.SSHClient`.
         """
         logger.debug_title("Starting provisioning")
-        logger.debug_title("Provisioning certificates files")
-
-        self.certs_tool_provision(client)
-        self.certs_config_provision(client)
-
-        logger.debug_title("Provisioning password tool")
-
-        self.passwords_tool_provision(client)
 
         logger.debug_title("Provisioning special dependencies")
 
@@ -77,55 +77,6 @@ class Provisioner:
             logger.debug_title(f"Starting provisioning for {component.name.replace('_', ' ')}")
             self.dependencies_provision(component, client)
             self.packages_provision(component, client)
-
-    def certs_tool_provision(self, client: paramiko.SSHClient | None = None) -> None:
-        """
-        Provisions the certs_tool on the specified client.
-
-        This method uses the provided SSH client to connect to a remote machine
-        and provision the certs_tool by calling the `tool_provision`
-        method with the appropriate URL.
-
-        Args:
-            client (paramiko.SSHClient): The SSH client used to connect to the remote machine.
-        """
-        self.tool_provision(
-            self.certs.certs_tool_url, f"{RemoteDirectories.CERTS}", CertificatesComponent.CERTS_TOOL, client
-        )
-
-    def certs_config_provision(self, client: paramiko.SSHClient | None = None) -> None:
-        """
-        Provisions the certs config file on the remote client.
-
-        This method uses the provided SSH client to connect to a remote machine
-        and provision the certs config file by calling the `tool_provision`
-        method with the appropriate URL.
-
-        Args:
-            client (paramiko.SSHClient): The SSH client used to connect to the remote machine.
-
-        Returns:
-            None
-        """
-        self.tool_provision(self.certs.config_url, f"{RemoteDirectories.CERTS}", CertificatesComponent.CONFIG, client)
-
-    def passwords_tool_provision(self, client: paramiko.SSHClient | None = None) -> None:
-        """
-        Provisions the password tool on the specified client.
-
-        This method uses the provided SSH client to connect to a remote machine
-        and provision the password tool by calling the `tool_provision`
-        method with the appropriate URL.
-
-        Args:
-            client (paramiko.SSHClient): The SSH client used to connect to the remote machine.
-        """
-        self.tool_provision(
-            self.passwords_tool.url,
-            f"{RemoteDirectories.PASSWORDS_TOOL}",
-            PasswordToolComponent.PASSWORDS_TOOL,
-            client,
-        )
 
     def special_dependencies_provision(self, client: paramiko.SSHClient | None = None) -> None:
         """
@@ -175,7 +126,7 @@ class Provisioner:
 
     def packages_provision(self, component: ComponentInfo, client: paramiko.SSHClient | None = None) -> None:
         """
-        Provisions the specified component by downloading and installing its package.
+        Provisions the specified component by downloading its package, checking its signature and installing it.
 
         Args:
             component (ComponentInfo): The component information including name and package URL.
@@ -197,6 +148,7 @@ class Provisioner:
         )
         full_package_path = f"{RemoteDirectories.PACKAGES}/{package_name}"
 
+        self.verify_package_signature(full_package_path, client)
         self.install_package(
             full_package_path,
             command_template,
@@ -204,34 +156,93 @@ class Provisioner:
             component.name.replace("_", " ").capitalize(),
         )
 
-    def tool_provision(
-        self, tool_url: AnyUrl, tool_dir: str, tool_filename: str, client: paramiko.SSHClient | None = None
-    ) -> None:
+    def verify_package_signature(self, package_path: str, client: paramiko.SSHClient | None = None) -> None:
         """
-        Provisions a tool (certs_tool, config file, or password tool) on the remote client.
+        Checks that a downloaded package is signed with the Wazuh key before it is installed.
+
+        `rpm -K` alone is not enough: it also succeeds for an unsigned package, as it only reports its
+        digests. The package must carry a signature made by the Wazuh key and `rpm -K` must validate it.
+
         Args:
-            tool_url (AnyUrl): The URL of the tool to be provisioned.
-            tool_dir (str): The directory on the remote client where the tool will be stored.
-            tool_filename (str): The filename of the tool to be provisioned.
+            package_path (str): The path of the package in the client.
             client (paramiko.SSHClient): The SSH client used to connect to the remote machine.
+
+        Raises:
+            RuntimeError: If the package is not signed with the Wazuh key or its signature is not valid.
         """
-        logger.debug(f"Provisioning {tool_filename}")
-        logger.debug(f"Tool URL used: {tool_url}")
+        if self.skip_signature_check:
+            logger.warning(
+                f"Skipping the signature check of {package_path}. Use it only with unsigned development packages."
+            )
+            return
 
-        command_template = "mkdir -p {directory} && curl -s -o {path} '{tool_file_url}'"
+        if self.package_type != Package_type.RPM:
+            logger.error(
+                "The signature check is only available for RPM packages. Use --skip-signature-check to install "
+                f"{self.package_type} packages without checking them."
+            )
+            raise RuntimeError(f"Cannot check the signature of {package_path}")
 
-        command = command_template.format(
-            directory=tool_dir,
-            path=f"{tool_dir}/{tool_filename}",
-            tool_file_url=tool_url,
+        key_id = self.wazuh_gpg_key_provision(client)
+
+        signature, _, _ = exec_command_with_status(
+            command=f"rpm -qp --qf '%{{RSAHEADER:pgpsig}}' {package_path}", client=client
         )
-        _, error_output = exec_command(command=command, client=client)
+        if f"key id {key_id.lower()}" not in signature.lower():
+            logger.error(f"{package_path} is not signed with the Wazuh key. Signature found: {signature.strip()}")
+            raise RuntimeError(f"{package_path} is not signed with the Wazuh key")
 
-        if error_output:
-            logger.error(f"Error downloading {tool_filename}: {error_output}")
-            raise RuntimeError(f"Error downloading {tool_filename}")
+        output, error_output, exit_status = exec_command_with_status(command=f"rpm -K {package_path}", client=client)
+        if exit_status != 0:
+            logger.error(f"The signature of {package_path} is not valid: {(output + error_output).strip()}")
+            raise RuntimeError(f"The signature of {package_path} is not valid")
 
-        logger.info_success(f"{tool_filename} downloaded successfully")
+        logger.info_success(f"{package_path} is signed with the Wazuh key")
+
+    def wazuh_gpg_key_provision(self, client: paramiko.SSHClient | None = None) -> str:
+        """
+        Downloads the Wazuh GPG key to the client and imports it into the RPM database.
+
+        The key is only trusted if it holds a single primary key whose fingerprint is one of
+        WAZUH_GPG_KEY_FINGERPRINTS.
+
+        Args:
+            client (paramiko.SSHClient): The SSH client used to connect to the remote machine.
+
+        Returns:
+            str: The key ID of the Wazuh key.
+
+        Raises:
+            RuntimeError: If the key cannot be downloaded or imported, or it is not the Wazuh key.
+        """
+        key_path = f"{RemoteDirectories.PACKAGES}/GPG-KEY-WAZUH"
+        command = (
+            f"mkdir -p {RemoteDirectories.PACKAGES} && "
+            f"curl -sSf --retry 5 --retry-delay 5 -o {key_path} '{WAZUH_GPG_KEY_URL}' && cat {key_path}"
+        )
+        armored_key, error_output, exit_status = exec_command_with_status(command=command, client=client)
+        if exit_status != 0:
+            logger.error(f"Error downloading the Wazuh GPG key: {error_output}")
+            raise RuntimeError("Error downloading the Wazuh GPG key")
+
+        try:
+            fingerprint = get_gpg_key_fingerprint(armored_key)
+        except ValueError as err:
+            logger.error(f"The Wazuh GPG key is not valid: {err}")
+            raise RuntimeError("The Wazuh GPG key is not valid") from err
+
+        if fingerprint not in WAZUH_GPG_KEY_FINGERPRINTS:
+            logger.error(f"The Wazuh GPG key does not have the expected fingerprint: {fingerprint}")
+            raise RuntimeError("The Wazuh GPG key does not have the expected fingerprint")
+
+        key_id = fingerprint[-16:]
+        command = f"rpm -q gpg-pubkey-{key_id[-8:].lower()} --quiet || sudo rpm --import {key_path}"
+        _, error_output, exit_status = exec_command_with_status(command=command, client=client)
+        if exit_status != 0:
+            logger.error(f"Error importing the Wazuh GPG key: {error_output}")
+            raise RuntimeError("Error importing the Wazuh GPG key")
+
+        return key_id
 
     def list_dependencies(self, elements: list[str], component_name: str) -> None:
         """

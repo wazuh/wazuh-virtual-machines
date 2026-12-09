@@ -5,9 +5,10 @@ from typing import ClassVar
 import paramiko
 
 from configurer.ami.ami_post_configurer.create_service_directory import create_directory_structure, generate_yaml
-from generic import exec_command, modify_file, remote_connection
+from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from generic import exec_command, exec_command_with_status, modify_file, remote_connection
 from models import Inventory
-from utils import CertificatesComponent, Logger, PasswordToolComponent, RemoteDirectories
+from utils import Logger, RemoteDirectories
 
 logger = Logger("AmiPostConfigurer")
 
@@ -48,6 +49,8 @@ class AmiPostConfigurer:
             - Set up python environment located in the custom directory that will be used for the
               certificates creation service.
             - Stop Wazuh manager, indexer, and dashboard services.
+            - Remove every credential, certificate and CA resolved at build time, so that no two
+              instances launched from the AMI share any of them.
             - Change SSH port to the default value.
             - Clean up cloud instance files, journal logs, yum cache, and logout files.
             - Enable journal log storage.
@@ -73,6 +76,7 @@ class AmiPostConfigurer:
         self.stop_wazuh_manager(client=client)
         self.stop_wazuh_indexer(client=client)
         self.stop_wazuh_dashboard(client=client)
+        self.purge_build_credentials(client=client)
         self.change_ssh_port_to_default(client=client)
         self.clean_cloud_instance_files(client=client)
         self.clean_journal_logs(client=client)
@@ -103,13 +107,7 @@ class AmiPostConfigurer:
         """
 
         script_dir = Path(__file__).resolve().parent / "templates"
-        context = {
-            "remote_certs_path": RemoteDirectories.CERTS,
-            "certs_tool": CertificatesComponent.CERTS_TOOL,
-            "certs_config": CertificatesComponent.CONFIG,
-            "passwords_tool_path": RemoteDirectories.PASSWORDS_TOOL,
-            "passwords_tool": PasswordToolComponent.PASSWORDS_TOOL,
-        }
+        context = {}
         directory_template = generate_yaml(
             context=context,
             template_dir=str(script_dir),
@@ -176,9 +174,39 @@ class AmiPostConfigurer:
 
         logger.info_success(f"{service_name} service stopped successfully")
 
+    def disable_service(self, service_name: str, client: paramiko.SSHClient) -> None:
+        """
+        Disable a systemd service so it does not start on the first boot of the deployed instance.
+
+        Every Wazuh service must be left disabled in the image. The AMI customizer runs from a timer
+        set to OnBootSec=10s and starts by stopping the Wazuh services, so a service still enabled
+        races the customizer: systemd only runs ExecStop once a unit reached the active state, and a
+        stop issued while it is still activating skips it. With the KillMode=process the Wazuh units
+        use, every daemon already spawned then survives the stop and keeps its sockets bound, which
+        breaks the daemons the customizer starts afterwards. The customizer enables each service
+        again once it has finished configuring it.
+
+        Args:
+            service_name (str): The name of the service to disable.
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Returns:
+            None
+        """
+
+        logger.debug(f"Disabling {service_name} service")
+
+        command = f"sudo systemctl --quiet disable {service_name}"
+        _, error_output = exec_command(command=command, client=client)
+        if error_output:
+            logger.error(f"Error disabling the {service_name} service")
+            raise RuntimeError(f"Error disabling the {service_name} service: {error_output}")
+
+        logger.info_success(f"{service_name} service disabled successfully")
+
     def stop_wazuh_manager(self, client: paramiko.SSHClient) -> None:
         """
-        Stop the Wazuh manager service.
+        Stop and disable the Wazuh manager service.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -188,6 +216,7 @@ class AmiPostConfigurer:
         """
 
         self.stop_service("wazuh-manager", client=client)
+        self.disable_service("wazuh-manager", client=client)
 
     def remove_wazuh_indexes(self, client: paramiko.SSHClient) -> None:
         """
@@ -207,12 +236,18 @@ class AmiPostConfigurer:
             ".wazuh-content-manager-jobs",
         ]
 
+        # Unlike 4.x, there is no default admin:admin: the indexer package generates the admin password at
+        # install time and publishes it to /etc/wazuh-indexer/export/credentials.env. It is read and used on the
+        # instance, and reaches curl through its standard input, so it never travels back over SSH nor shows in argv.
         for index in indexes_to_delete:
-            command = f'sudo curl -s -o /dev/null -w "%{{http_code}}" -X DELETE -u "admin:admin" -k "{base_url}/{index}"'
-            _, error_output = exec_command(command=command, client=client)
-            if error_output:
+            command = indexer_request_command(method="DELETE", path=index, url=base_url)
+            output, error_output = exec_command(command=command, client=client)
+            http_code = output.strip()
+            if error_output or http_code == "401":
                 logger.error(f"Error removing index: {index}")
-                raise RuntimeError(f"Error removing index {index}: {error_output}")
+                raise RuntimeError(f"Error removing index {index} (HTTP {http_code}): {error_output}")
+            if http_code not in ("200", "404"):
+                logger.warning(f"Removing index {index} returned HTTP {http_code}")
 
         logger.debug("Wazuh indexer indexes removed successfully")
 
@@ -239,7 +274,7 @@ class AmiPostConfigurer:
 
     def stop_wazuh_indexer(self, client: paramiko.SSHClient) -> None:
         """
-        Stop the Wazuh indexer service. Before stopping, it removes the indexer index list and runs the security init script.
+        Stop and disable the Wazuh indexer service. Before stopping, it removes the indexer index list and runs the security init script.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -251,10 +286,38 @@ class AmiPostConfigurer:
         self.remove_wazuh_indexes(client=client)
         self.run_security_init_script(client=client)
         self.stop_service("wazuh-indexer", client=client)
+        self.disable_service("wazuh-indexer", client=client)
+
+    def purge_build_credentials(self, client: paramiko.SSHClient) -> None:
+        """
+        Remove every credential, certificate and CA the build resolved, with every service stopped.
+
+        Runs purge-build-credentials.sh: each package's `resolve-credentials --clear` removes what it
+        made at build time (CA, pairs, export/, passwords), the JWT signing keypair is removed
+        (workaround), and the script fails if anything is left or /etc/wazuh exists. The first boot
+        of each instance then runs every package's `--install` again.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If any step fails or anything resolved at build time is left in the image.
+        """
+
+        logger.debug("Removing the credentials, certificates and CA resolved at build time")
+
+        output, error_output, returncode = exec_command_with_status(
+            command=purge_build_credentials_command(), client=client
+        )
+        if returncode != 0:
+            logger.error("Error removing the build-time credentials")
+            raise RuntimeError(f"Error removing the build-time credentials: {error_output.strip() or output.strip()}")
+
+        logger.info_success("Build-time credentials, certificates and CA removed")
 
     def stop_wazuh_agent(self, client: paramiko.SSHClient) -> None:
         """
-        Stop the Wazuh agent service.
+        Stop and disable the Wazuh agent service.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -264,6 +327,7 @@ class AmiPostConfigurer:
         """
 
         self.stop_service("wazuh-agent", client=client)
+        self.disable_service("wazuh-agent", client=client)
 
     def stop_wazuh_dashboard(self, client: paramiko.SSHClient) -> None:
         """
@@ -277,16 +341,7 @@ class AmiPostConfigurer:
         """
 
         self.stop_service("wazuh-dashboard", client=client)
-
-        logger.debug("Disabling wazuh-dashboard service")
-
-        command = "sudo systemctl --quiet disable wazuh-dashboard"
-        _, error_output = exec_command(command=command, client=client)
-        if error_output:
-            logger.error("Error disabling the wazuh-dashboard service")
-            raise RuntimeError(f"Error disabling the wazuh-dashboard service: {error_output}")
-
-        logger.info_success("wazuh-dashboard service disabled successfully")
+        self.disable_service("wazuh-dashboard", client=client)
 
     def change_ssh_port_to_default(self, client: paramiko.SSHClient) -> None:
         """

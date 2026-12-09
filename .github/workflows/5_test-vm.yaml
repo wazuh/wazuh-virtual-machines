@@ -187,7 +187,9 @@ jobs:
 
     steps:
       - name: View parameters
-        run: echo "${{ toJson(inputs) }}"
+        env:
+          INPUTS_JSON: ${{ toJson(inputs) }}
+        run: printf '%s\n' "$INPUTS_JSON"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -309,7 +311,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.10'
+          python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: 'wazuh-automation/integration-test-module/requirements.txt'
 
@@ -332,6 +334,30 @@ jobs:
 
       - name: Set SSH key permissions
         run: chmod 600 /tmp/ssh/${{ needs.ami-setup.outputs.ssh_key_name }}
+
+      - name: Checkout wazuh-virtual-machines (VERSION.json only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.WAZUH_VIRTUAL_MACHINES_REFERENCE }}
+          sparse-checkout: |
+            VERSION.json
+          sparse-checkout-cone-mode: false
+          path: wazuh-virtual-machines
+
+      # The version checks need an expected version; without the *_VERSION_REVISION inputs,
+      # use the one of the tested branch.
+      - name: Resolve expected versions
+        run: |
+          VERSION=$(jq -r .version wazuh-virtual-machines/VERSION.json)
+          for COMPONENT in MANAGER INDEXER DASHBOARD; do
+            VAR="WAZUH_${COMPONENT}_EXPECTED_VERSION"
+            if [ -z "${!VAR}" ]; then
+              echo "${VAR}=${VERSION}" >> "$GITHUB_ENV"
+              echo "${VAR}=${VERSION}"
+            else
+              echo "${VAR}=${!VAR}"
+            fi
+          done
 
       - name: Run AMI tests
         run: |
@@ -391,7 +417,7 @@ jobs:
           fi
 
       - name: Comment PR with test results
-        if: always() && inputs.test_type == 'ami' && (github.event_name == 'pull_request' || github.event_name == 'issue_comment')
+        if: always() && inputs.test_type == 'ami' && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -518,7 +544,9 @@ jobs:
 
     steps:
       - name: View parameters
-        run: echo "${{ toJson(inputs) }}"
+        env:
+          INPUTS_JSON: ${{ toJson(inputs) }}
+        run: printf '%s\n' "$INPUTS_JSON"
 
       - name: Checkout wazuh-virtual-machines
         uses: actions/checkout@v4
@@ -549,7 +577,7 @@ jobs:
 
       - name: Install allocator dependencies
         run: |
-          pip install -r wazuh-automation/deployability/deps/requirements.txt
+          pip install ./wazuh-automation/deployability/modules/allocation
           pip install ansible pyyaml
       
       - name: Install yq
@@ -626,7 +654,7 @@ jobs:
           INSTANCE_NAME="gha_${{ github.run_id }}_ova_test"
 
           # Run allocation module to create EC2 instance
-          python wazuh-automation/deployability/modules/allocation/main.py \
+          wazuh-allocator \
             --action create \
             --provider aws \
             --size metal \
@@ -801,6 +829,7 @@ jobs:
           exit 1
 
       - name: Upload allocator working directory for cleanup
+        if: always() && steps.allocator.outcome == 'success'
         run: |
           echo "Uploading allocator working directory to S3..."
           aws s3 cp "${{ steps.allocator.outputs.work_dir }}" "s3://${{ secrets.CI_DEV_INTERNAL_S3_BUCKET }}/wazuh-virtual-machines/5_test-vm/${{ github.run_id }}/allocator-workdir/" --recursive
@@ -822,7 +851,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.10'
+          python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: 'wazuh-automation/integration-test-module/requirements.txt'
 
@@ -838,6 +867,77 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_IAM_OVA_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
+
+      # The OVA ships wazuh-user's password expired: the first login must change it, as a user would.
+      - name: Change the wazuh-user password on the first login
+        env:
+          OVA_HOST: ${{ needs.ova-setup.outputs.allocator_ip }}
+          OVA_PORT: ${{ needs.ova-setup.outputs.ova_ssh_port }}
+        run: |
+          NEW_PASSWORD=$(python -c 'import secrets; print(secrets.token_urlsafe(18))')
+          echo "::add-mask::${NEW_PASSWORD}"
+          echo "OVA_PASSWORD=${NEW_PASSWORD}" >> $GITHUB_ENV
+          NEW_PASSWORD="${NEW_PASSWORD}" python - <<'EOF'
+          import os, paramiko
+
+          host, port, new = os.environ["OVA_HOST"], int(os.environ["OVA_PORT"]), os.environ["NEW_PASSWORD"]
+
+          def connect(password):
+              client = paramiko.SSHClient()
+              client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+              client.connect(host, port=port, username="wazuh-user", password=password,
+                             look_for_keys=False, allow_agent=False, timeout=30)
+              return client
+
+          client = connect("wazuh")
+          shell = client.invoke_shell()
+          shell.settimeout(120)
+          # Answered in order, each once. passwd closes the session right after the last answer, so the
+          # loop reads until the server closes the channel (recv returns b"") to keep its final output.
+          prompts = [("current password:", "wazuh"), ("new password:", new), ("retype new password:", new)]
+          output = ""
+          while data := shell.recv(4096):
+              output += data.decode(errors="replace")
+              if prompts and output.lower().rstrip().endswith(prompts[0][0]):
+                  shell.send(prompts.pop(0)[1] + "\n")
+          client.close()
+
+          # Only the new password is accepted from now on.
+          try:
+              connect(new).close()
+          except paramiko.AuthenticationException:
+              raise SystemExit(f"The new password is not accepted. First login output:\n{output}")
+          try:
+              connect("wazuh").close()
+              raise SystemExit("The old password is still accepted")
+          except paramiko.AuthenticationException:
+              pass
+          print("wazuh-user password changed on the first login")
+          EOF
+
+      - name: Checkout wazuh-virtual-machines (VERSION.json only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.WAZUH_VIRTUAL_MACHINES_REFERENCE }}
+          sparse-checkout: |
+            VERSION.json
+          sparse-checkout-cone-mode: false
+          path: wazuh-virtual-machines
+
+      # The version checks need an expected version; without the *_VERSION_REVISION inputs,
+      # use the one of the tested branch.
+      - name: Resolve expected versions
+        run: |
+          VERSION=$(jq -r .version wazuh-virtual-machines/VERSION.json)
+          for COMPONENT in MANAGER INDEXER DASHBOARD; do
+            VAR="WAZUH_${COMPONENT}_EXPECTED_VERSION"
+            if [ -z "${!VAR}" ]; then
+              echo "${VAR}=${VERSION}" >> "$GITHUB_ENV"
+              echo "${VAR}=${VERSION}"
+            else
+              echo "${VAR}=${!VAR}"
+            fi
+          done
 
       - name: Run OVA tests
         run: |
@@ -858,7 +958,7 @@ jobs:
             --ssh-host ${{ needs.ova-setup.outputs.allocator_ip }} \
             --ssh-port ${{ needs.ova-setup.outputs.ova_ssh_port }} \
             --ssh-username wazuh-user \
-            --ssh-password wazuh \
+            --ssh-password "${OVA_PASSWORD}" \
             --test-pattern "${{ inputs.TESTS || 'ALL' }}" \
             --log-level ${{ inputs.log_level || 'INFO' }} \
             --output github \
@@ -899,7 +999,7 @@ jobs:
           fi
 
       - name: Comment PR with test results
-        if: always() && inputs.test_type == 'ova' && (github.event_name == 'pull_request' || github.event_name == 'issue_comment')
+        if: always() && inputs.test_type == 'ova' && github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
@@ -974,10 +1074,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install -r wazuh-automation/deployability/deps/requirements.txt
+        run: pip install ./wazuh-automation/deployability/modules/allocation
 
       - name: Download allocator working directory
         id: download-workdir
@@ -1033,7 +1133,7 @@ jobs:
           echo ""
           echo "Terminating allocator instance..."
 
-          python wazuh-automation/deployability/modules/allocation/main.py \
+          wazuh-allocator \
             --action delete \
             --track-output ${TRACK_FILE}
 

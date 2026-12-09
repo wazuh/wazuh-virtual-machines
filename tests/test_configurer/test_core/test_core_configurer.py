@@ -4,13 +4,7 @@ from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
-from configurer.core.core_configurer import (
-    AUTHD_PASS_MAX_RETRIES,
-    WAZUH_AGENT_AUTHD_PASS_FILE,
-    WAZUH_MANAGER_AUTHD_PASS_FILE,
-    CoreConfigurer,
-)
-from configurer.core.utils import ComponentCertsConfigParameter, ComponentConfigFile
+from configurer.core.core_configurer import CoreConfigurer
 from utils import Component
 
 
@@ -35,7 +29,6 @@ def mock_exec_command():
     mock_exec_command = MagicMock()
     with (
         patch("configurer.core.models.wazuh_components_config_manager.exec_command", mock_exec_command),
-        patch("configurer.core.models.certificates_manager.exec_command", mock_exec_command),
         patch("configurer.core.core_configurer.exec_command", mock_exec_command),
     ):
         mock_exec_command.return_value = "", ""
@@ -64,43 +57,8 @@ def test_configure(mock_paramiko, mock_start_services, mock_open_file, mock_exec
     mock_exec_command.assert_any_call(command="sudo yq -i  '.key3 = \"value3\" ' /path/dashboard/config", client=None)
     mock_exec_command.assert_any_call(command="sudo yq -i  '.key4 = \"value4\" ' /path/agent/config", client=None)
 
-    # Generate certifates and copy them to the current component certs directory
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_INDEXER_KEY}\"]' {ComponentConfigFile.WAZUH_INDEXER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_INDEXER_CERT}\"]' {ComponentConfigFile.WAZUH_INDEXER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_INDEXER_CA}\"]' {ComponentConfigFile.WAZUH_INDEXER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq -p xml -o xml '.{ComponentCertsConfigParameter.WAZUH_MANAGER_KEY}' {ComponentConfigFile.WAZUH_MANAGER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq -p xml -o xml '.{ComponentCertsConfigParameter.WAZUH_MANAGER_CERT}' {ComponentConfigFile.WAZUH_MANAGER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq -p xml -o xml '.{ComponentCertsConfigParameter.WAZUH_MANAGER_CA}' {ComponentConfigFile.WAZUH_MANAGER}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_DASHBOARD_KEY}\"]' {ComponentConfigFile.WAZUH_DASHBOARD}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_DASHBOARD_CERT}\"]' {ComponentConfigFile.WAZUH_DASHBOARD}",
-        client=None,
-    )
-    mock_exec_command.assert_any_call(
-        command=f"sudo yq  '.[\"{ComponentCertsConfigParameter.WAZUH_DASHBOARD_CA}\"]' {ComponentConfigFile.WAZUH_DASHBOARD}",
-        client=None,
-    )
+    # The packages issue their own certificates in their postinst: the build runs no certs tool.
+    assert not any("certs-tool" in str(call) for call in mock_exec_command.call_args_list)
 
     mock_start_services.assert_called_once_with(client=None)
 
@@ -108,19 +66,18 @@ def test_configure(mock_paramiko, mock_start_services, mock_open_file, mock_exec
     mock_logger.debug_title.assert_any_call("Starting core configuration process")
     mock_logger.debug_title.assert_any_call("Configuring components")
     mock_logger.info_success.assert_any_call("Core configuration process finished")
-    mock_logger.debug_title.assert_any_call("Starting certificates creation and configuration process")
     mock_logger.debug_title.assert_any_call("Starting services")
 
 
-@patch("configurer.core.core_configurer.CoreConfigurer.set_authd_password")
-def test_start_services_sets_authd_password_before_agent(mock_set_authd_password, mock_exec_command, mock_logger):
-    call_order = []
-    mock_set_authd_password.side_effect = lambda client=None: call_order.append("set_authd_password")
-    original_side_effect = mock_exec_command.side_effect
+def test_start_services_leaves_the_agent_unenrolled(mock_exec_command, mock_logger):
+    # No enrollment credential is provisioned at build time: the agent is started with no token, no
+    # Authd password and no trust anchor, and enrolls on the first boot of the deployed instance
+    # instead. Anything handed to it here would be baked into the published image and shared by
+    # every instance launched from it.
+    commands = []
 
     def track_exec_command(*args, **kwargs):
-        if "start wazuh-agent" in kwargs.get("command", ""):
-            call_order.append("start_agent")
+        commands.append(kwargs.get("command", ""))
         return ("", "")
 
     mock_exec_command.side_effect = track_exec_command
@@ -128,69 +85,14 @@ def test_start_services_sets_authd_password_before_agent(mock_set_authd_password
     core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
     core_configurer_instance.start_services(client=None)
 
-    mock_exec_command.side_effect = original_side_effect
-
-    # The agent registration password must be configured exactly once, before starting the agent.
-    mock_set_authd_password.assert_called_once_with(client=None)
-    assert call_order.index("set_authd_password") < call_order.index("start_agent")
-
-
-def test_set_authd_password_success(mock_exec_command, mock_logger):
-    # First call checks that the manager password file exists, second call copies it to the agent.
-    mock_exec_command.side_effect = [("found", ""), ("", "")]
-    core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
-    core_configurer_instance.set_authd_password(client=None)
-
-    check_command = mock_exec_command.call_args_list[0].kwargs["command"]
-    assert f"sudo test -f {WAZUH_MANAGER_AUTHD_PASS_FILE}" in check_command
-
-    copy_command = mock_exec_command.call_args_list[1].kwargs["command"]
-    assert f"sudo cp {WAZUH_MANAGER_AUTHD_PASS_FILE} {WAZUH_AGENT_AUTHD_PASS_FILE}" in copy_command
-    assert f"sudo chown root:wazuh {WAZUH_AGENT_AUTHD_PASS_FILE}" in copy_command
-    assert f"sudo chmod 640 {WAZUH_AGENT_AUTHD_PASS_FILE}" in copy_command
-
-    mock_logger.error.assert_not_called()
-    mock_logger.debug.assert_any_call("Wazuh agent registration password set successfully")
+    all_commands = " ".join(commands)
+    assert "authd.pass" not in all_commands
+    assert "enrollment_token" not in all_commands
+    assert "root-ca.pem" not in all_commands
+    assert any("start wazuh-agent" in command for command in commands)
 
 
-@patch("configurer.core.core_configurer.time.sleep")
-def test_set_authd_password_retries_until_file_is_ready(mock_sleep, mock_exec_command, mock_logger):
-    # The manager password file is not ready on the first two checks, then appears.
-    mock_exec_command.side_effect = [("", ""), ("", ""), ("found", ""), ("", "")]
-    core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
-    core_configurer_instance.set_authd_password(client=None)
-
-    assert mock_sleep.call_count == 2
-    mock_logger.debug.assert_any_call("Wazuh agent registration password set successfully")
-
-
-@patch("configurer.core.core_configurer.time.sleep")
-def test_set_authd_password_file_not_found(mock_sleep, mock_exec_command, mock_logger):
-    # The manager password file never appears.
-    mock_exec_command.return_value = ("", "")
-    core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
-
-    with pytest.raises(RuntimeError, match="Wazuh manager Authd password file not found"):
-        core_configurer_instance.set_authd_password(client=None)
-
-    assert mock_exec_command.call_count == AUTHD_PASS_MAX_RETRIES
-    assert mock_sleep.call_count == AUTHD_PASS_MAX_RETRIES
-    mock_logger.error.assert_any_call("Wazuh manager Authd password file not found")
-
-
-def test_set_authd_password_error(mock_exec_command, mock_logger):
-    # The file exists, but copying it to the agent fails.
-    mock_exec_command.side_effect = [("found", ""), ("", "some error")]
-    core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
-
-    with pytest.raises(RuntimeError, match="Error setting the Wazuh agent registration password"):
-        core_configurer_instance.set_authd_password(client=None)
-
-    mock_logger.error.assert_any_call("Error setting the Wazuh agent registration password")
-
-
-@patch("configurer.core.core_configurer.CoreConfigurer.set_authd_password")
-def test_start_services_success(mock_set_authd_password, mock_exec_command, mock_logger):
+def test_start_services_success(mock_exec_command, mock_logger):
     core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
     core_configurer_instance.start_services(client=None)
 
@@ -201,11 +103,6 @@ def test_start_services_success(mock_set_authd_password, mock_exec_command, mock
     security_init_command_template = f"""
     {start_service_command_template}
     sudo /usr/share/wazuh-indexer/bin/indexer-security-init.sh
-    """
-    keystore_command_template = f"""
-    {start_service_command_template}
-    sudo /var/wazuh-manager/bin/wazuh-manager-keystore -f indexer -k username -v wazuh-manager
-    sudo /var/wazuh-manager/bin/wazuh-manager-keystore -f indexer -k password -v wazuh-manager
     """
 
     for command_call in mock_exec_command.call_args_list:
@@ -219,7 +116,7 @@ def test_start_services_success(mock_set_authd_password, mock_exec_command, mock
         client=None,
     )
     mock_exec_command.assert_any_call(
-        command=keystore_command_template.format(component="wazuh-manager").replace("\n", "").replace(" ", ""),
+        command=start_service_command_template.format(component="wazuh-manager").replace("\n", "").replace(" ", ""),
         client=None,
     )
     mock_exec_command.assert_any_call(
@@ -237,6 +134,17 @@ def test_start_services_success(mock_set_authd_password, mock_exec_command, mock
     mock_logger.debug.assert_any_call("wazuh agent service started")
     mock_logger.info_success.assert_any_call("All services started")
     mock_logger.error.assert_not_called()
+
+
+def test_start_services_does_not_write_the_manager_keystore(mock_exec_command, mock_logger):
+    # The manager package resolves its indexer credential itself (WAZUH_INDEXER_MANAGER_PASSWORD from
+    # /etc/wazuh-indexer/export/credentials.env). Writing any other value over it would leave
+    # the manager unable to authenticate to the indexer.
+    core_configurer_instance = CoreConfigurer(inventory=None, files_configuration_path=Path("test_path.yml"))
+    core_configurer_instance.start_services(client=None)
+
+    all_commands = " ".join(call.kwargs.get("command", "") for call in mock_exec_command.call_args_list)
+    assert "wazuh-manager-keystore" not in all_commands
 
 
 @pytest.mark.parametrize(

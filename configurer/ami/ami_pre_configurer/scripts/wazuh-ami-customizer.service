@@ -1,5 +1,5 @@
 # Wazuh AMI Customizer Service - Used to customize the Wazuh AMI with custom certificates and passwords
-# Copyright (C) 2015, Wazuh Inc.
+# Copyright (C) Wazuh Inc.
 #
 # This program is a free software; you can redistribute it
 # and/or modify it under the terms of the GNU General Public
@@ -9,7 +9,8 @@
 
 [Unit]
 Description=Creates custom certificates for Wazuh AMI
-Wants=wazuh-ami-customizer.timer
+Wants=wazuh-ami-customizer.timer network-online.target
+After=network-online.target wazuh-manager.service wazuh-indexer.service wazuh-agent.service
 
 [Service]
 Type=oneshot

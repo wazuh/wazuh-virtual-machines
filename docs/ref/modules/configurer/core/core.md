@@ -1,24 +1,37 @@
 # Core Configurer
 
-The `core` module is responsible for configuring all Wazuh components and their certificates. It ensures the virtual machine is fully functional with all services properly started.
+The `core` module is responsible for installing and configuring all Wazuh components. It ensures the virtual machine is fully functional with all services properly started.
 
 ## Main functionalities
 
 - Installation of Wazuh components (Wazuh Manager, Wazuh Indexer, Wazuh Dashboard, and Wazuh Agent).
-- Certificate generation for each component.
 - Configuration of each component's configuration files, including the Wazuh Agent connection settings.
-- Configuration of the Wazuh Agent registration password.
 - Starting all necessary services.
 
-> This module assumes that the `provisioner` has already been executed on the machine. That means all required packages and the `certs-tool` must be available beforehand.
+> This module assumes that the `provisioner` has already been executed on the machine. That means all required packages must be available beforehand.
 
-## Wazuh Agent registration password
+## Wazuh Agent enrollment
 
-The Wazuh Manager automatically generates a random Authd registration password on startup and persists it in its `authd.pass` file (`/var/wazuh-manager/etc/authd.pass`).
+The core configurer does **not** enroll the pre-installed agent. It installs it, points its `<manager><endpoint>` at `127.0.0.1` and starts the service, but the agent ships with no key, no trust anchor and no enrollment credential. The enrollment happens on the first boot of the deployed VM instead.
 
-Before starting the Wazuh Agent service, the core configurer reads that password and writes it to the Wazuh Agent `authd.pass` file (`/var/ossec/etc/authd.pass`), applying the proper ownership (`root:wazuh`) and permissions (`640`). This lets the pre-installed agent shipped in the OVA and AMI enroll against the manager and reproduces the behavior of the `WAZUH_REGISTRATION_PASSWORD` installation parameter.
+Wazuh 5.0 replaced the shared Authd registration password of 4.x with a per-agent `WAZUH_ENROLLMENT_TOKEN`, which the manager mints locally with `wazuh-manager-authd --create-enrollment-token`. Two reasons make the image the wrong place to do that:
 
-> The password baked into the image at build time is rotated on the first boot of the deployed VM so that every OVA/AMI gets a unique password. See the [OVA](../post/ova/post-ova.md) and [AMI](../post/ami/post-ami.md) post-configurer documentation for details.
+- A mint is refused when the agent listener certificate (`remoted.pem`) names loopback only, and at build time it does. The instance's real addresses only reach that certificate's SAN on the first boot of the deployed instance, when each package issues its certificates again.
+- Anything minted here would be baked into the published image, so every instance launched from it would share one enrollment credential and one agent identity.
+
+The manager ships with `<auth><use_password>yes</use_password>`, so an agent that carries no credential cannot register by accident in the meantime.
+
+> The token is minted, stored and consumed on the first boot of the deployed VM. See the [OVA](../post/ova/post-ova.md) and [AMI](../post/ami/post-ami.md) post-configurer documentation for details.
+
+## Credentials and certificates at build time
+
+Each package resolves its own credentials and certificates. Its postinst (`resolve-credentials --install`) mints its own CA in `/etc/<package>/ca/`, issues its pairs, generates the passwords it owns, publishes them in `/etc/<package>/export/` and imports what it needs from its peers' `export/`. The core configurer relies on that and sets neither a password nor a certificate:
+
+- It runs no certificate tool. A pair issued from another CA would be refused at the next start.
+- It does not write the indexer credential into the manager keystore: the manager package already stores `WAZUH_INDEXER_MANAGER_PASSWORD` there.
+- `configuration_mappings.yaml` leaves the manager's `indexer.ssl.*` as packaged (`certs/indexer-ca.pem`, imported from the indexer; the manager presents no client certificate and logs in with the `wazuh-manager` password) and does not set `nodes_dn`/`admin_dn`: the indexer's `--install` writes them from the pairs it issues.
+
+Everything resolved at build time (passwords, CA, certificates) is removed again by the AMI and OVA post-configurers (`purge-build-credentials.sh`), and each deployed instance resolves its own on first boot. See the [AMI](../post/ami/post-ami.md) and [OVA](../post/ova/post-ova.md) post-configurer documentation.
 
 ## Component configuration
 

@@ -3,9 +3,10 @@ import os
 import shutil
 from pathlib import Path
 
+from configurer.core.utils import indexer_request_command, purge_build_credentials_command
 from configurer.utils import run_command
 from generic.helpers import add_content_to_file, modify_file
-from utils import Logger
+from utils import Logger, RemoteDirectories
 
 logger = Logger("OVA PostConfigurer - Main module")
 
@@ -13,7 +14,6 @@ STATIC_PATH = "configurer/ova/ova_post_configurer/static"
 SCRIPTS_PATH = "configurer/ova/ova_post_configurer/scripts"
 WAZUH_STARTER_PATH = f"{SCRIPTS_PATH}/wazuh-starter"
 UTILS_PATH = "utils"
-
 
 def set_hostname() -> None:
     """
@@ -159,6 +159,26 @@ def configure_sshd(ssh_config_file: Path | str = Path("/etc/ssh/sshd_config")) -
     modify_file(ssh_config_file, replace_content)
 
 
+def grow_root_filesystem() -> None:
+    """
+    Extends the root partition and its XFS file system to the end of the disk. The base box grows
+    the AL2023 disk (25 GiB) to its final size, but the partition and file system keep the original
+    size until they are extended here. growpart exits non-zero when there is nothing to grow (for
+    example, if cloud-init already did it at boot), so its result is not checked; xfs_growfs is.
+
+    Returns:
+        None
+    """
+    logger.debug("Growing the root partition and file system.")
+    root_part = "$(findmnt -no SOURCE /)"
+    run_command(
+        f'growpart "/dev/$(lsblk -no PKNAME {root_part})" "$(cat /sys/class/block/$(basename {root_part})/partition)"'
+    )
+    run_command("xfs_growfs /", check=True)
+    stdout, _, _ = run_command("df -h /", output=True)
+    logger.info(f"Root file system after growing:\n{stdout[0]}")
+
+
 def steps_system_config() -> None:
     """
     This function is the migration of the older systemConfig located in steps.sh.
@@ -169,15 +189,16 @@ def steps_system_config() -> None:
     3. Enabling FIPS (Federal Information Processing Standards) mode.
     4. Updating the JVM heap size.
     5. Adding the Wazuh starter service.
-    6. Changing the root password to 'wazuh'.
-    7. Setting the system hostname.
-    8. Retrieving the Wazuh version and stage from the `VERSION.json` file.
-    9. Running a script to display messages with the Wazuh version and user information.
+    6. Setting the system hostname.
+    7. Retrieving the Wazuh version from the `VERSION.json` file.
+    8. Running a script to display messages with the Wazuh version and user information.
 
     Returns:
         None
     """
     run_command("yum upgrade -y")
+
+    grow_root_filesystem()
 
     config_grub()
 
@@ -187,16 +208,12 @@ def steps_system_config() -> None:
 
     add_wazuh_starter_service()
 
-    run_command("echo 'root:wazuh' | chpasswd")
-
     set_hostname()
 
-    # Retrieve Wazuh Version from Version.json
+    # Retrieve Wazuh Version from Version.json. The stage is not used, as the stage OVA is copied unchanged to production
     with open("VERSION.json") as file:
         data = json.load(file)
-    version = data.get("version")
-    stage = data.get("stage")
-    wazuh_version = version + "-" + stage
+    wazuh_version = data.get("version")
 
     logger.debug("Adding Wazuh welcome messages.")
     run_command(f"sudo bash {SCRIPTS_PATH}/messages.sh no {wazuh_version} wazuh-user")
@@ -208,15 +225,29 @@ def steps_clean() -> None:
 
     This function performs the following cleanup steps:
     1. Removes the file `/securityadmin_demo.sh`.
-    2. Cleans all cached data for the `yum` package manager.
-    3. Reloads the systemd manager configuration.
-    4. Clears the current user's bash history.
+    2. Removes the CA and every component certificate baked in at image build time (indexer,
+       dashboard, admin, and the manager's pairs and imported indexer CA), regenerated per instance
+       by wazuh-starter on first boot.
+    3. Removes the provisioner's working directory (`~/wazuh-configure`) with the package RPMs.
+    4. Cleans all cached data for the `yum` package manager.
+    5. Reloads the systemd manager configuration.
+    6. Clears the current user's bash history.
 
     Returns:
         None
     """
     commands = [
         "rm -f /securityadmin_demo.sh",
+        # Every certificate here, root-ca.pem included, was generated once at image build time.
+        # Shipping any of them -- root-ca.pem's private key above all -- would make every VM
+        # deployed from this OVA share the same CA, letting anyone who downloaded a copy forge a
+        # valid certificate for any other instance's manager. Removed here, regenerated per
+        # instance by wazuh-starter on first boot.
+        "rm -f /etc/wazuh-manager/certs/*.pem",
+        "rm -rf /etc/wazuh-indexer/certs/* /etc/wazuh-dashboard/certs/*",
+        # The provisioner's working directory: the package RPMs (1.2 GB). Nothing uses them after
+        # the build. The AMI removes the same directory in its post-configurer.
+        f"rm -rf {RemoteDirectories.WAZUH_ROOT_DIR}",
         "yum clean all",
         "systemctl daemon-reload",
         "cat /dev/null > ~/.bash_history && history -c",
@@ -444,8 +475,98 @@ def delete_wazuh_indexes() -> None:
         ".wazuh-content-manager-jobs",
     ]
 
+    # Unlike 4.x, there is no default admin:admin: the indexer package generates the admin password at
+    # install time and publishes it to /etc/wazuh-indexer/export/credentials.env. It reaches curl through its
+    # standard input, never argv, and is never logged.
     for index in indexes_to_delete:
-        run_command(f"curl -u admin:admin -XDELETE 'https://127.0.0.1:9200/{index}' -k")
+        result = run_command(indexer_request_command(method="DELETE", path=index), output=True)
+        http_code = result[0][0] if result else ""
+        if http_code == "401":
+            raise RuntimeError(f"Error removing index {index} (HTTP 401): the admin password was not accepted")
+        if http_code not in ("200", "404"):
+            logger.warning(f"Removing index {index} returned HTTP {http_code}")
+
+
+def purge_build_credentials() -> None:
+    """
+    Removes every credential, certificate and CA the build resolved, with every service stopped.
+
+    Runs purge-build-credentials.sh: each package's `resolve-credentials --clear` removes what it
+    made at build time (CA, pairs, export/, passwords), the JWT signing keypair is removed
+    (workaround), and the script fails if anything is left or /etc/wazuh exists. wazuh-starter then
+    runs every package's `--install` again on each VM's first boot.
+
+    Raises:
+        RuntimeError: If any step fails or anything resolved at build time is left in the image.
+    """
+    logger.debug("Removing the credentials, certificates and CA resolved at build time.")
+    result = run_command(purge_build_credentials_command(), output=True)
+    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
+    if returncode != 0:
+        raise RuntimeError(f"Error removing the build-time credentials: {stderr or stdout}")
+    logger.info_success("Build-time credentials, certificates and CA removed.")
+
+
+def generalize_image(root: Path = Path("/")) -> None:
+    """
+    Removes everything that would be shared by every VM deployed from this OVA and locks the build-time access.
+
+    Must be the last step of the build: once the password of wazuh-user expires, the build can no longer log in.
+    The result is verified afterwards, as some of the commands report warnings on stderr even when they succeed.
+
+    1. Removes the SSH authorized_keys of every user (the Vagrant insecure public key, whose private key is public).
+    2. Removes the SSH host keys (sshd-keygen.target regenerates them on first boot, DSA no longer).
+    3. Empties /etc/machine-id, so each VM generates its own on first boot.
+    4. Removes the cloud-init ec2-user, its sudoers file and the ifcfg-eth0 left by the base image.
+    5. Locks the root password and expires the one of wazuh-user, which must be changed on the first login.
+
+    Args:
+        root (Path): Root of the file system that is verified. Only changed by the tests.
+
+    Raises:
+        RuntimeError: If anything shared or any build-time access is left in the image.
+    """
+    logger.debug("Generalizing the image and locking the build-time access.")
+    commands = [
+        "rm -f /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys",
+        "rm -f /etc/ssh/ssh_host_*",
+        # Emptied, not removed: an empty machine-id makes systemd generate and commit a new one on first boot,
+        # while a missing (or "uninitialized") one triggers the first-boot semantics, `systemctl preset-all`
+        # included, which would undo the services left disabled on purpose for wazuh-starter.
+        "truncate -s 0 /etc/machine-id",
+        "[ -L /var/lib/dbus/machine-id ] || rm -f /var/lib/dbus/machine-id",
+        "! id ec2-user >/dev/null 2>&1 || userdel -r ec2-user",
+        "grep -rlw ec2-user /etc/sudoers.d | xargs -r rm -f",
+        "rm -f /etc/sysconfig/network-scripts/ifcfg-eth0",
+        # The password of wazuh-user stays documented in the banner, but must be changed on the first login. A random
+        # password per VM was ruled out, as the images never change passwords automatically on boot. sudo stays
+        # NOPASSWD, as it was.
+        "passwd -l root",
+        "chage -d 0 wazuh-user",
+    ]
+    run_command(commands)
+
+    errors = []
+    if leftovers := [*root.glob("home/*/.ssh/authorized_keys"), *root.glob("root/.ssh/authorized_keys")]:
+        errors.append(f"authorized_keys left: {leftovers}")
+    if leftovers := [*root.glob("etc/ssh/ssh_host_*")]:
+        errors.append(f"SSH host keys left: {leftovers}")
+    if (root / "etc/machine-id").stat().st_size:
+        errors.append("/etc/machine-id is not empty")
+    if any(line.startswith("ec2-user:") for line in (root / "etc/passwd").read_text().splitlines()):
+        errors.append("ec2-user still exists")
+    if any("ec2-user" in f.read_text() for f in (root / "etc/sudoers.d").glob("*")):
+        errors.append("ec2-user is still in /etc/sudoers.d")
+    shadow = {line.split(":")[0]: line.split(":") for line in (root / "etc/shadow").read_text().splitlines()}
+    # "!" is what `passwd -l` prepends to a password. The build never sets one for root, so AL2023 keeps
+    # its "*" (no valid password), which `passwd -l` leaves as it is: both mean no password login.
+    if not shadow["root"][1].startswith(("!", "*")):
+        errors.append("the root password is not locked")
+    if shadow["wazuh-user"][2] != "0":
+        errors.append("the wazuh-user password is not expired")
+    if errors:
+        raise RuntimeError(f"Error generalizing the image: {'; '.join(errors)}")
+    logger.info_success("Image generalized and build-time access locked.")
 
 
 def main() -> None:
@@ -457,7 +578,8 @@ def main() -> None:
     3. Deletes specific Wazuh indexes.
     4. Re-runs the security-init.
     5. Stops and disable Wazuh services.
-    6. Cleans up the system by calling `steps_clean`.
+    6. Removes the credentials, certificates and CA resolved at build time (`purge_build_credentials`).
+    7. Cleans up the system by calling `steps_clean`.
     7. Applies post-configuration changes, including:
         - Creating network configuration.
         - Changing SSH cryptographic policies.
@@ -466,6 +588,7 @@ def main() -> None:
             - Enable password authentication by replacing `PasswordAuthentication no` with `PasswordAuthentication yes`.
             - Append `PermitRootLogin no` to the SSH configuration file.
         - Performing additional cleanup tasks.
+    8. Generalizes the image (`generalize_image`). This must be the last step.
 
     Returns:
         None
@@ -480,13 +603,20 @@ def main() -> None:
 
     run_command("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1")
 
+    # Every Wazuh service is left disabled, the indexer included: wazuh-starter starts them one by one
+    # on first boot, once this VM's certificates are in place, and enables them afterwards. An indexer
+    # started by systemd at boot would run its `--prestart` before any certificate exists and race
+    # wazuh-starter, and its unit gives up after three failed starts in a minute.
     commands = [
         "systemctl stop wazuh-indexer wazuh-dashboard",
+        "systemctl disable wazuh-indexer",
         "systemctl disable wazuh-manager",
         "systemctl disable wazuh-agent",
         "systemctl disable wazuh-dashboard",
     ]
     run_command(commands)
+
+    purge_build_credentials()
 
     steps_clean()
 
@@ -494,6 +624,7 @@ def main() -> None:
     post_conf_create_network_config()
     configure_ssh()
     post_conf_clean()
+    generalize_image()
     logger.info_success("OVA PostConfigurer completed.")
 
 

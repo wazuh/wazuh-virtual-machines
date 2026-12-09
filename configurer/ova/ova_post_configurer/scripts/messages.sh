@@ -6,20 +6,37 @@ SYSTEM_USER=$3
 
 [[ ${DEBUG} = "yes" ]] && set -ex || set -e
 
-# OVA Welcome message
+# OVA Welcome message. \4{eth0} is an agetty escape: agetty replaces it with the current IPv4
+# address of eth0 when it shows the login prompt, and shows the prompt again when the address
+# changes. The address is not known at build time, so it cannot be written here. The interface
+# is always eth0 (net.ifnames=0 in the GRUB config). The heredoc keeps \4 as it is, because the
+# shell only removes the backslash before $, `, \ and a newline.
+# Not \4 without the interface: with no address on any interface agetty falls back to the
+# hostname's address and shows https://127.0.1.1, a URL that does not work. \4{eth0} stays empty
+# then. Tested in issue #1105
 cat > /etc/issue <<EOF
 
-Welcome to the Wazuh OVA version
-Wazuh - ${WAZUH_VERSION}
+Welcome to the Wazuh OVA version ${WAZUH_VERSION}
 Login credentials:
   User: ${SYSTEM_USER}
-  Password: wazuh
+  Password: wazuh (you must change it on the first login)
+
+Wazuh dashboard: https://\4{eth0}   User: admin
+The passwords generated for this VM are stored in
+/etc/wazuh-indexer/export/credentials.env (dashboard and indexer users) and
+/etc/wazuh-manager/export/credentials.env (Server API users).
+Print the admin password with:
+  sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2-
 
 EOF
 
-# User Welcome message
+# User Welcome message. The version is written at build time: unlike the AMI's update-motd.d
+# script, pam_motd only prints this file, and /etc/issue cannot run anything either
 rm -f /usr/lib/motd.d/30-banner
 cat > /usr/lib/motd.d/40-wazuh-banner <<EOF
+
+    Welcome to the Wazuh OVA version ${WAZUH_VERSION}
+
 wwwwww.           wwwwwww.          wwwwwww.
 wwwwwww.          wwwwwww.          wwwwwww.
  wwwwww.         wwwwwwwww.        wwwwwww.
