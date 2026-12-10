@@ -4,33 +4,40 @@ from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
 
-from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from configurer.core.utils import purge_build_credentials_command
+from configurer.core.utils.indexer_cleanup import clean_build_indices_command
 from configurer.ova.ova_post_configurer.ova_post_configurer import (
     SCRIPTS_PATH,
     STATIC_PATH,
     UTILS_PATH,
     WAZUH_STARTER_PATH,
     add_wazuh_starter_service,
+    clean_build_indices,
     clean_generated_logs,
     config_grub,
     configure_ssh,
     configure_sshd,
-    delete_wazuh_indexes,
-    purge_build_credentials,
     enable_fips,
     generalize_image,
+    grow_root_filesystem,
     main,
     post_conf_change_ssh_crypto_policies,
     post_conf_clean,
     post_conf_create_network_config,
     post_conf_deactivate_cloud_init,
     post_conf_delete_generated_network_files,
+    purge_build_credentials,
     set_hostname,
     steps_clean,
-    grow_root_filesystem,
     steps_system_config,
     update_jvm_heap,
 )
+
+
+@pytest.fixture
+def mock_subprocess_run():
+    with patch("configurer.ova.ova_post_configurer.ova_post_configurer.subprocess.run") as mock_run:
+        yield mock_run
 
 
 @pytest.fixture
@@ -576,32 +583,24 @@ def test_configure_ssh_skips_conf_files_when_no_sshd_config_d(
     mock_sshd_config_d.glob.assert_not_called()
 
 
-def test_delete_wazuh_indexes(mock_run_command):
-    mock_run_command.return_value = (["200"], [""], [0])
-    delete_wazuh_indexes()
+@pytest.mark.parametrize("wait_for_sync", [True, False])
+def test_clean_build_indices(mock_subprocess_run, wait_for_sync):
+    mock_subprocess_run.return_value = MagicMock(returncode=0)
 
-    indexes = [
-        "wazuh-*",
-        "_data_stream/*",
-        ".wazuh-cti-consumers",
-        ".wazuh-threatintel-vulnerabilities-*",
-        ".wazuh-settings",
-        ".wazuh-content-manager-jobs",
-    ]
-    expected_calls = [call(indexer_request_command(method="DELETE", path=index), output=True) for index in indexes]
+    clean_build_indices(wait_for_sync=wait_for_sync)
 
-    mock_run_command.assert_has_calls(expected_calls, any_order=False)
-    assert mock_run_command.call_count == 6
-    # The admin password comes from /etc/wazuh-indexer/export/credentials.env, through curl's stdin.
-    assert not any("admin:admin" in c.args[0] for c in mock_run_command.call_args_list)
+    # The output is not captured, so the progress lines of the wait keep the build SSH session busy.
+    mock_subprocess_run.assert_called_once_with(
+        clean_build_indices_command(wait_for_sync=wait_for_sync), shell=True, check=False
+    )
 
 
-def test_delete_wazuh_indexes_fails_on_unauthorized(mock_run_command):
-    # A missing or wrong credentials.env must not ship the build indexes silently.
-    mock_run_command.return_value = (["401"], [""], [0])
+def test_clean_build_indices_fail(mock_subprocess_run):
+    # A refused delete or an index left must not ship the build's indices silently.
+    mock_subprocess_run.return_value = MagicMock(returncode=1)
 
-    with pytest.raises(RuntimeError, match=r"Error removing index wazuh-\* \(HTTP 401\)"):
-        delete_wazuh_indexes()
+    with pytest.raises(RuntimeError, match="exit 1"):
+        clean_build_indices()
 
 
 def test_purge_build_credentials(mock_run_command):
@@ -625,11 +624,11 @@ def test_purge_build_credentials_fail(mock_run_command):
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.post_conf_create_network_config")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.configure_ssh")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.post_conf_clean")
-@patch("configurer.ova.ova_post_configurer.ova_post_configurer.delete_wazuh_indexes")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.clean_build_indices")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.purge_build_credentials")
 def test_main(
     mock_purge_build_credentials,
-    mock_delete_wazuh_indexes,
+    mock_clean_build_indices,
     mock_post_conf_clean,
     mock_configure_ssh,
     mock_post_conf_create_network_config,
@@ -641,8 +640,25 @@ def test_main(
     manager = MagicMock()
     manager.attach_mock(mock_post_conf_clean, "post_conf_clean")
     manager.attach_mock(mock_generalize_image, "generalize_image")
+    manager.attach_mock(mock_clean_build_indices, "clean_build_indices")
+    manager.attach_mock(mock_run_command, "run_command")
 
     main()
+
+    # Cleaned once the first content sync ended, then checked again right before the indexer stops.
+    indexer_steps = [
+        c
+        for c in manager.mock_calls
+        if c[0] == "clean_build_indices"
+        or c in (call.run_command("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1"),)
+        or (c[0] == "run_command" and c.args and "systemctl stop wazuh-indexer wazuh-dashboard" in c.args[0])
+    ]
+    assert indexer_steps[:3] == [
+        call.clean_build_indices(),
+        call.run_command("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1"),
+        call.clean_build_indices(wait_for_sync=False),
+    ]
+    assert indexer_steps[3][0] == "run_command"
 
     # generalize_image expires the build's login, so nothing can run after it.
     assert manager.mock_calls[-1] == call.generalize_image()
@@ -651,8 +667,6 @@ def test_main(
 
     mock_run_command.assert_any_call("systemctl stop wazuh-manager")
     mock_run_command.assert_any_call("systemctl stop wazuh-agent")
-
-    mock_delete_wazuh_indexes.assert_called_once()
 
     mock_run_command.assert_any_call("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1")
 

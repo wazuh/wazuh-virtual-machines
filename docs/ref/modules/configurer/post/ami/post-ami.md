@@ -3,7 +3,7 @@
 The **AMI Post-configurer** is responsible for preparing the AMI to be exported as an artifact once the Wazuh components are configured and the pre-configuration steps are completed. This post-configuration process includes:
 
 - Pausing all services.
-- Deleting any Wazuh indices created in the indexer during the configuration process.
+- Deleting the indexer data created during the configuration process, once the first content sync of the indexer has ended, and checking it again right before the indexer stops. The build fails if any of it is left. The indices, and why the script waits, are described in [Indexer data created at build time](../ova/post-ova.md#indexer-data-created-at-build-time): the AMI runs the same script.
 - Removing the credentials, certificates and CA resolved at build time, so no two instances share them.
 - Clearing all log files that may have been generated during the configuration.
 - Removing the base directory created in the provisioner step that contains the component packages.

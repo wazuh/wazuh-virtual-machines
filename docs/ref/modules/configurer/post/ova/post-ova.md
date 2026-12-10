@@ -16,14 +16,8 @@ Once the **Provisioner and Core Configurer** have been executed, the Wazuh compo
 7. Disable the SSH connection to the `root` user.  
 8. Enable SSH connection via password.  
 9. Execute the `messages.sh` script which adds welcome messages, with the Wazuh version from `VERSION.json`, both at machine startup and login. The startup message also shows the dashboard URL with the current address of `eth0`, through the agetty escape `\4{eth0}`.  
-10. Afterwards the `wazuh-manager` and `wazuh-agent` are stopped and the following indexes and data streams are deleted:  
-    - `wazuh-*`  
-    - `_data_stream/*`  
-    - `.wazuh-cti-consumers`  
-    - `.wazuh-threatintel-vulnerabilities-*`  
-    - `.wazuh-settings`  
-    - `.wazuh-content-manager-jobs`  
-11. The `security-init.sh` is executed.  
+10. Afterwards the `wazuh-manager` and `wazuh-agent` are stopped and the indexer data the build created is deleted (`clean-build-indices.sh`, see below).  
+11. The `security-init.sh` is executed, and the indices are checked again: the build fails if any of them is back.  
 12. Stop `wazuh-indexer` and `wazuh-dashboard` services and disable every Wazuh service (`wazuh-starter` starts them in order on first boot).  
 13. The credentials, certificates and CA resolved at build time are removed (see below).  
 14. Cleanup tasks are executed, including the provisioner's working directory (`~/wazuh-configure`, with the package RPMs).  
@@ -31,6 +25,23 @@ Once the **Provisioner and Core Configurer** have been executed, the Wazuh compo
 16. **SSH** is configured to use modern and secure cryptographic algorithms, in accordance with **FIPS** activation.  
 17. Further cleanup of logs, command history, package cache and restart of the `sshd` service.  
 18. The image is generalized (`generalize_image`), as the last step: the SSH `authorized_keys` of every user (with the Vagrant insecure public key) and the SSH host keys are removed, `/etc/machine-id` is emptied, `ec2-user` (created by cloud-init), its sudoers file and the unused `ifcfg-eth0` are removed, the `root` password is locked and the `wazuh-user` password is expired (`chage -d 0`), so it must be changed on the first login. The result is verified and the build fails if anything is left. After this step the build cannot log in to the VM any more, so the OVA builder powers it off through ACPI instead of `vagrant halt`.  
+
+## Indexer data created at build time
+
+On its first start, the indexer's content manager runs a CTI sync. It creates the Security Analytics detectors and their Alerting monitors, loads the threat intelligence indices and schedules its jobs. Left in the image, the monitors run on the first boot before the event data streams exist and log `IndexNotFoundException` errors.
+
+`configurer/core/static/clean-build-indices.sh` runs as root while the indexer is up:
+
+1. It waits for that first sync to end: the job document `wazuh-catalog-sync-job` of `.wazuh-content-manager-jobs` exists and the lock document `catalog-sync` of `.wazuh-content-manager-resource-locks` is gone. An index deleted while the sync runs comes back. The full sync (ruleset, IoCs and vulnerabilities) takes about 10 minutes.
+2. It deletes every data stream and these indices:
+    - `wazuh-*`, `.wazuh-cti-consumers`, `.wazuh-threatintel-vulnerabilities-*`, `.wazuh-settings`, `.wazuh-content-manager-jobs`
+    - The detectors and their monitors, together: `.opensearch-sap-detectors-config`, `.opensearch-sap-pre-packaged-rules-config`, `.opensearch-sap-*-detectors-queries-*`, `.opensearch-sap-*-alerts*`, `.opensearch-sap-*-findings*`, `.opendistro-alerting-config`, `.opendistro-alerting-alert*`, `.opensearch-alerting-config-lock`, `.opensearch-alerting-finding*`
+    - `.opendistro-job-scheduler-lock` and `.opendistro-ism-managed-index-history-*`
+3. It fails if a delete is refused or any of them is still there.
+
+Every request uses the admin certificate: `.opendistro-alerting-config` is a system index, and the `admin` user gets HTTP 403 when it deletes it. The first boot creates all of them again.
+
+The audit log data stream (`security-auditlogs`) is deleted too, but every audited request creates it again, so the image keeps the audit events of the last build requests.
 
 ## Credentials and certificates: each package's own, issued per VM on first boot
 
