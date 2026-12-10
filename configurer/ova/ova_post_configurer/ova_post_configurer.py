@@ -3,7 +3,8 @@ import os
 import shutil
 from pathlib import Path
 
-from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from configurer.core.utils import purge_build_credentials_command
+from configurer.core.utils.indexer_cleanup import clean_build_indices_command
 from configurer.utils import run_command
 from generic.helpers import add_content_to_file, modify_file
 from utils import Logger, RemoteDirectories
@@ -454,37 +455,28 @@ def configure_ssh() -> None:
     run_command("systemctl restart sshd")
 
 
-def delete_wazuh_indexes() -> None:
+def clean_build_indices(wait_for_sync: bool = True) -> None:
     """
-    Deletes Wazuh indexer indexes and data streams.
+    Removes the indexer data the build created, with the indexer running.
 
-    This function removes all Wazuh-related indexes, data streams, and configuration
-    from the Wazuh indexer (OpenSearch) to ensure a clean state.
+    Runs clean-build-indices.sh: it waits for the first content sync of the indexer to end, deletes
+    the indices and data streams the build created (the Security Analytics detectors and their
+    Alerting monitors included), and fails if any of them is left.
 
-    Returns:
-        None
+    Args:
+        wait_for_sync (bool): Wait for the first content sync to end before deleting. False for a
+            run after an earlier one already waited.
+
+    Raises:
+        RuntimeError: If a delete fails or an index created at build time is left.
     """
-    logger.debug("Deleting Wazuh indexer indexes.")
-
-    indexes_to_delete = [
-        "wazuh-*",
-        "_data_stream/*",
-        ".wazuh-cti-consumers",
-        ".wazuh-threatintel-vulnerabilities-*",
-        ".wazuh-settings",
-        ".wazuh-content-manager-jobs",
-    ]
-
-    # Unlike 4.x, there is no default admin:admin: the indexer package generates the admin password at
-    # install time and publishes it to /etc/wazuh-indexer/export/credentials.env. It reaches curl through its
-    # standard input, never argv, and is never logged.
-    for index in indexes_to_delete:
-        result = run_command(indexer_request_command(method="DELETE", path=index), output=True)
-        http_code = result[0][0] if result else ""
-        if http_code == "401":
-            raise RuntimeError(f"Error removing index {index} (HTTP 401): the admin password was not accepted")
-        if http_code not in ("200", "404"):
-            logger.warning(f"Removing index {index} returned HTTP {http_code}")
+    logger.debug("Deleting the indices created at build time.")
+    result = run_command(clean_build_indices_command(wait_for_sync=wait_for_sync), output=True)
+    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
+    if returncode != 0:
+        raise RuntimeError(f"Error deleting the indices created at build time: {stderr or stdout}")
+    logger.debug(stdout)
+    logger.info_success("Indices created at build time deleted.")
 
 
 def purge_build_credentials() -> None:
@@ -575,8 +567,8 @@ def main() -> None:
     This function performs the following tasks:
     1. Configures the system using the `steps_system_config` function.
     2. Stops the Wazuh Manager service.
-    3. Deletes specific Wazuh indexes.
-    4. Re-runs the security-init.
+    3. Deletes the indices created at build time, once the first content sync ended (`clean_build_indices`).
+    4. Re-runs the security-init, then checks the indices again.
     5. Stops and disable Wazuh services.
     6. Removes the credentials, certificates and CA resolved at build time (`purge_build_credentials`).
     7. Cleans up the system by calling `steps_clean`.
@@ -599,9 +591,11 @@ def main() -> None:
 
     run_command("systemctl stop wazuh-manager")
     run_command("systemctl stop wazuh-agent")
-    delete_wazuh_indexes()
+    clean_build_indices()
 
     run_command("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1")
+    # Checked again right before the indexer stops, so nothing created meanwhile is left.
+    clean_build_indices(wait_for_sync=False)
 
     # Every Wazuh service is left disabled, the indexer included: wazuh-starter starts them one by one
     # on first boot, once this VM's certificates are in place, and enables them afterwards. An indexer
