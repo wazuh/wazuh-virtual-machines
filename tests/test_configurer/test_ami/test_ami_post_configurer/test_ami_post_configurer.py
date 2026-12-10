@@ -1,20 +1,15 @@
+import subprocess
+import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
 from configurer.ami.ami_post_configurer.ami_post_configurer import AmiPostConfigurer
-from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from configurer.ami.ami_post_configurer.create_service_directory import generate_yaml
+from configurer.core.utils import purge_build_credentials_command
+from configurer.core.utils.indexer_cleanup import clean_build_indices_command
 from utils.enums import RemoteDirectories
-
-INDEXES_TO_DELETE = [
-    "wazuh-*",
-    "_data_stream/*",
-    ".wazuh-cti-consumers",
-    ".wazuh-threatintel-vulnerabilities-*",
-    ".wazuh-settings",
-    ".wazuh-content-manager-jobs",
-]
 
 
 @pytest.fixture()
@@ -199,83 +194,53 @@ def test_stop_wazuh_manager(mock_ami_post_configurer, mock_exec_command, mock_pa
     mock_logger.info_success.assert_any_call("wazuh-manager service disabled successfully")
 
 
-def test_stop_wazuh_indexer(mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger):
-    mock_exec_command.return_value = "200", ""
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_stop_wazuh_indexer(
+    mock_exec_with_status, mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger
+):
+    mock_exec_with_status.return_value = ("Indices created at build time deleted", "", 0)
+    manager = MagicMock()
+    manager.attach_mock(mock_exec_with_status, "exec_command_with_status")
+    manager.attach_mock(mock_exec_command, "exec_command")
+
     mock_ami_post_configurer.stop_wazuh_indexer(mock_paramiko.return_value)
 
-    expected_commands = [
-        *[
-            indexer_request_command(method="DELETE", path=index, url="https://127.0.0.1:9200")
-            for index in INDEXES_TO_DELETE
-        ],
-        "sudo /usr/share/wazuh-indexer/bin/indexer-security-init.sh",
-        "sudo systemctl stop wazuh-indexer",
-        "sudo systemctl --quiet disable wazuh-indexer",
+    client = mock_paramiko.return_value
+    # Cleaned once the first content sync ended, then checked again right before the indexer stops.
+    assert manager.mock_calls == [
+        call.exec_command_with_status(command=clean_build_indices_command(), client=client),
+        call.exec_command(command="sudo /usr/share/wazuh-indexer/bin/indexer-security-init.sh", client=client),
+        call.exec_command_with_status(command=clean_build_indices_command(wait_for_sync=False), client=client),
+        call.exec_command(command="sudo systemctl stop wazuh-indexer", client=client),
+        call.exec_command(command="sudo systemctl --quiet disable wazuh-indexer", client=client),
     ]
 
-    called_commands = [c.kwargs["command"] for c in mock_exec_command.call_args_list]
-    for cmd in expected_commands:
-        assert cmd in called_commands
-
-    mock_logger.debug.assert_any_call("Removing Wazuh indexer indexes")
-    mock_logger.debug.assert_any_call("Wazuh indexer indexes removed successfully")
     mock_logger.debug.assert_any_call("Running indexer security init script")
-    mock_logger.debug.assert_any_call("Indexer security init script executed successfully")
-    mock_logger.debug.assert_any_call("Stopping wazuh-indexer service")
     mock_logger.info_success.assert_any_call("wazuh-indexer service stopped successfully")
-    mock_logger.debug.assert_any_call("Disabling wazuh-indexer service")
     mock_logger.info_success.assert_any_call("wazuh-indexer service disabled successfully")
 
 
-def test_remove_wazuh_indexes(mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger):
-    mock_exec_command.return_value = "200", ""
-    mock_ami_post_configurer.remove_wazuh_indexes(mock_paramiko.return_value)
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_build_indices(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("The content sync ended after 620 s", "", 0)
 
-    expected_commands = [
-        indexer_request_command(method="DELETE", path=index, url="https://127.0.0.1:9200")
-        for index in INDEXES_TO_DELETE
-    ]
+    mock_ami_post_configurer.clean_build_indices(mock_paramiko.return_value)
 
-    assert mock_exec_command.call_count == 6
-
-    called_commands = [c.kwargs["command"] for c in mock_exec_command.call_args_list]
-    for cmd in expected_commands:
-        assert cmd in called_commands
-
-    # The admin password comes from /etc/wazuh-indexer/export/credentials.env on the instance, through curl's stdin.
-    assert not any("admin:admin" in cmd for cmd in called_commands)
-    assert all("-K -" in cmd and "WAZUH_INDEXER_ADMIN_PASSWORD" in cmd for cmd in called_commands)
-
-    mock_logger.debug.assert_any_call("Removing Wazuh indexer indexes")
-    mock_logger.debug.assert_any_call("Wazuh indexer indexes removed successfully")
+    mock_exec_with_status.assert_called_once_with(
+        command=clean_build_indices_command(), client=mock_paramiko.return_value
+    )
+    mock_logger.debug.assert_any_call("The content sync ended after 620 s")
+    mock_logger.info_success.assert_any_call("Indices created at build time deleted")
 
 
-def test_remove_wazuh_indexes_fail(mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger):
-    mock_exec_command.return_value = ("", "Command failed")
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_build_indices_fail(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("", "ERROR: deleting .opendistro-alerting-config returned HTTP 403", 1)
 
-    with pytest.raises(RuntimeError, match=r"Error removing index wazuh-\* \(HTTP \): Command failed"):
-        mock_ami_post_configurer.remove_wazuh_indexes(mock_paramiko.return_value)
+    with pytest.raises(RuntimeError, match="returned HTTP 403"):
+        mock_ami_post_configurer.clean_build_indices(mock_paramiko.return_value)
 
-    mock_logger.error.assert_called_once_with("Error removing index: wazuh-*")
-
-
-def test_remove_wazuh_indexes_fails_on_unauthorized(
-    mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger
-):
-    mock_exec_command.return_value = ("401", "")
-
-    with pytest.raises(RuntimeError, match=r"Error removing index wazuh-\* \(HTTP 401\)"):
-        mock_ami_post_configurer.remove_wazuh_indexes(mock_paramiko.return_value)
-
-
-def test_remove_wazuh_indexes_warns_on_other_codes(
-    mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger
-):
-    mock_exec_command.return_value = ("403", "")
-
-    mock_ami_post_configurer.remove_wazuh_indexes(mock_paramiko.return_value)
-
-    mock_logger.warning.assert_any_call("Removing index wazuh-* returned HTTP 403")
+    mock_logger.error.assert_called_once_with("Error deleting the indices created at build time")
 
 
 @patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
@@ -622,3 +587,42 @@ def test_clean_wazuh_configure_directory_fail(mock_ami_post_configurer, mock_exe
     mock_logger.error.assert_called_once_with(
         f"Error cleaning up Wazuh configure directory {RemoteDirectories.WAZUH_ROOT_DIR}"
     )
+
+
+def _shipped_files(directory: dict, destination: Path) -> list[tuple[Path, Path]]:
+    files = [(Path(f["path"]), destination / Path(f["path"]).name) for f in directory.get("files", [])]
+    for subdirectory in directory.get("directories", []):
+        files += _shipped_files(subdirectory, destination / subdirectory["name"])
+    return files
+
+
+def test_customizer_imports_only_the_files_shipped_in_the_ami(tmp_path):
+    # The customizer runs on each instance's first boot with only the files the template lists:
+    # a module imported by a shipped package but not listed fails that boot.
+    repo = Path(__file__).parents[4]
+    template = generate_yaml(
+        context={},
+        template_dir=str(repo / "configurer" / "ami" / "ami_post_configurer" / "templates"),
+        template_file="ami_custom_service_directory.j2",
+    )
+    root = tmp_path / template["name"]
+    for source, destination in _shipped_files(template, root):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text((repo / source).read_text())
+
+    # Imports the packages the customizer imports (the customizer itself opens its log in /var/log),
+    # with the repository out of sys.path: the dev environment installs it.
+    check = (
+        "import sys; repo, src = sys.argv[1:]; "
+        "sys.path = [src] + [p for p in sys.path if p not in ('', repo)]; "
+        "import configurer.core.utils, generic, utils; "
+        "assert configurer.core.utils.__file__.startswith(src), configurer.core.utils.__file__"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", check, str(repo), str(root / "src")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr

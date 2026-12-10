@@ -5,7 +5,8 @@ from typing import ClassVar
 import paramiko
 
 from configurer.ami.ami_post_configurer.create_service_directory import create_directory_structure, generate_yaml
-from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from configurer.core.utils import purge_build_credentials_command
+from configurer.core.utils.indexer_cleanup import clean_build_indices_command
 from generic import exec_command, exec_command_with_status, modify_file, remote_connection
 from models import Inventory
 from utils import Logger, RemoteDirectories
@@ -218,38 +219,36 @@ class AmiPostConfigurer:
         self.stop_service("wazuh-manager", client=client)
         self.disable_service("wazuh-manager", client=client)
 
-    def remove_wazuh_indexes(self, client: paramiko.SSHClient) -> None:
+    def clean_build_indices(self, client: paramiko.SSHClient, wait_for_sync: bool = True) -> None:
         """
-        Remove all Wazuh indexer indexes and data streams.
+        Remove the indexer data the build created, with the indexer running.
+
+        Runs clean-build-indices.sh: it waits for the first content sync of the indexer to end, deletes
+        the indices and data streams the build created (the Security Analytics detectors and their
+        Alerting monitors included), and fails if any of them is left.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+            wait_for_sync (bool): Wait for the first content sync to end before deleting. False for a run
+                after an earlier one already waited.
+
+        Raises:
+            RuntimeError: If a delete fails or an index created at build time is left.
         """
 
-        logger.debug("Removing Wazuh indexer indexes")
+        logger.debug("Deleting the indices created at build time")
 
-        base_url = "https://127.0.0.1:9200"
+        output, error_output, returncode = exec_command_with_status(
+            command=clean_build_indices_command(wait_for_sync=wait_for_sync), client=client
+        )
+        if returncode != 0:
+            logger.error("Error deleting the indices created at build time")
+            raise RuntimeError(
+                f"Error deleting the indices created at build time: {error_output.strip() or output.strip()}"
+            )
 
-        indexes_to_delete = [
-            "wazuh-*",
-            "_data_stream/*",
-            ".wazuh-cti-consumers",
-            ".wazuh-threatintel-vulnerabilities-*",
-            ".wazuh-settings",
-            ".wazuh-content-manager-jobs",
-        ]
-
-        # Unlike 4.x, there is no default admin:admin: the indexer package generates the admin password at
-        # install time and publishes it to /etc/wazuh-indexer/export/credentials.env. It is read and used on the
-        # instance, and reaches curl through its standard input, so it never travels back over SSH nor shows in argv.
-        for index in indexes_to_delete:
-            command = indexer_request_command(method="DELETE", path=index, url=base_url)
-            output, error_output = exec_command(command=command, client=client)
-            http_code = output.strip()
-            if error_output or http_code == "401":
-                logger.error(f"Error removing index: {index}")
-                raise RuntimeError(f"Error removing index {index} (HTTP {http_code}): {error_output}")
-            if http_code not in ("200", "404"):
-                logger.warning(f"Removing index {index} returned HTTP {http_code}")
-
-        logger.debug("Wazuh indexer indexes removed successfully")
+        logger.debug(output.strip())
+        logger.info_success("Indices created at build time deleted")
 
     def run_security_init_script(self, client: paramiko.SSHClient) -> None:
         """
@@ -274,7 +273,8 @@ class AmiPostConfigurer:
 
     def stop_wazuh_indexer(self, client: paramiko.SSHClient) -> None:
         """
-        Stop and disable the Wazuh indexer service. Before stopping, it removes the indexer index list and runs the security init script.
+        Stop and disable the Wazuh indexer service. Before stopping, it deletes the indices created at build time,
+        runs the security init script, and checks the indices again.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -283,8 +283,10 @@ class AmiPostConfigurer:
             None
         """
 
-        self.remove_wazuh_indexes(client=client)
+        self.clean_build_indices(client=client)
         self.run_security_init_script(client=client)
+        # Checked again right before the indexer stops, so nothing created meanwhile is left.
+        self.clean_build_indices(client=client, wait_for_sync=False)
         self.stop_service("wazuh-indexer", client=client)
         self.disable_service("wazuh-indexer", client=client)
 
