@@ -15,7 +15,10 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/etc/.wazuh-starter.sh
+# The script lives in /usr/libexec (bin_t), so SELinux runs it as unconfined_service_t like any other
+# service. From /etc (etc_t) it stayed in init_t, and every manager binary it ran was denied outside
+# permissive mode.
+ExecStart=/usr/libexec/wazuh-starter.sh
 
 [Install]
 WantedBy=multi-user.target
