@@ -80,7 +80,7 @@ wait_for_content_sync() {
         else
             idle=0
         fi
-        # A line every minute, so the SSH session of the AMI build is never idle.
+        # A line every minute, so the SSH session of the build is never idle.
         if [ $((SECONDS - reported)) -ge 60 ]; then
             echo "  $((SECONDS - start)) s: sync job HTTP ${job}, sync lock HTTP ${lock}"
             reported=${SECONDS}

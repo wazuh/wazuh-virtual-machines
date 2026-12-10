@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from configurer.core.utils import purge_build_credentials_command
@@ -471,11 +472,13 @@ def clean_build_indices(wait_for_sync: bool = True) -> None:
         RuntimeError: If a delete fails or an index created at build time is left.
     """
     logger.debug("Deleting the indices created at build time.")
-    result = run_command(clean_build_indices_command(wait_for_sync=wait_for_sync), output=True)
-    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
-    if returncode != 0:
-        raise RuntimeError(f"Error deleting the indices created at build time: {stderr or stdout}")
-    logger.debug(stdout)
+    # Not run_command: it captures the output, and the progress lines of the wait must reach the
+    # console to keep the SSH session of the build busy.
+    result = subprocess.run(clean_build_indices_command(wait_for_sync=wait_for_sync), shell=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Error deleting the indices created at build time (exit {result.returncode}), see the output above"
+        )
     logger.info_success("Indices created at build time deleted.")
 
 

@@ -35,6 +35,12 @@ from configurer.ova.ova_post_configurer.ova_post_configurer import (
 
 
 @pytest.fixture
+def mock_subprocess_run():
+    with patch("configurer.ova.ova_post_configurer.ova_post_configurer.subprocess.run") as mock_run:
+        yield mock_run
+
+
+@pytest.fixture
 def mock_run_command():
     with patch(
         "configurer.ova.ova_post_configurer.ova_post_configurer.run_command"
@@ -578,19 +584,22 @@ def test_configure_ssh_skips_conf_files_when_no_sshd_config_d(
 
 
 @pytest.mark.parametrize("wait_for_sync", [True, False])
-def test_clean_build_indices(mock_run_command, wait_for_sync):
-    mock_run_command.return_value = (["Indices created at build time deleted"], [""], [0])
+def test_clean_build_indices(mock_subprocess_run, wait_for_sync):
+    mock_subprocess_run.return_value = MagicMock(returncode=0)
 
     clean_build_indices(wait_for_sync=wait_for_sync)
 
-    mock_run_command.assert_called_once_with(clean_build_indices_command(wait_for_sync=wait_for_sync), output=True)
+    # The output is not captured, so the progress lines of the wait keep the build SSH session busy.
+    mock_subprocess_run.assert_called_once_with(
+        clean_build_indices_command(wait_for_sync=wait_for_sync), shell=True, check=False
+    )
 
 
-def test_clean_build_indices_fail(mock_run_command):
+def test_clean_build_indices_fail(mock_subprocess_run):
     # A refused delete or an index left must not ship the build's indices silently.
-    mock_run_command.return_value = ([""], ["ERROR: deleting .opendistro-alerting-config returned HTTP 403"], [1])
+    mock_subprocess_run.return_value = MagicMock(returncode=1)
 
-    with pytest.raises(RuntimeError, match="returned HTTP 403"):
+    with pytest.raises(RuntimeError, match="exit 1"):
         clean_build_indices()
 
 
