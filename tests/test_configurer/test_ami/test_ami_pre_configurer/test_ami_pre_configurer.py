@@ -79,21 +79,18 @@ def test_customize_success(mock_ami_customizer, mock_logger, mock_exec_command, 
         sudo chmod 755 {mock_ami_customizer.ram_service_script_destination_path}/{mock_ami_customizer.local_set_ram_script_path.name}
         """,
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_update_indexer_heap_service_path.name}
         """,
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_customize_certs_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_customize_certs_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_customize_certs_service_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_customize_certs_service_path.name}
         """,
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_customize_certs_timer_path.name}
         """,
         f"""
@@ -486,9 +483,8 @@ def test_create_service_to_set_ram(mock_ami_customizer, mock_logger, mock_exec_c
         sudo chmod 755 {mock_ami_customizer.ram_service_script_destination_path}/{mock_ami_customizer.local_set_ram_script_path.name}
         """.replace("\n", "").replace(" ", ""),
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_update_indexer_heap_service_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_update_indexer_heap_service_path.name}
         """,
     ]
@@ -541,15 +537,13 @@ def test_create_custom_certs_service(mock_ami_customizer, mock_logger, mock_exec
 
     commands = [
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_customize_certs_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_customize_certs_service_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_service_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_customize_certs_service_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_customize_certs_service_path.name}
         """.replace("\n", "").replace(" ", ""),
         f"""
-        sudo mv /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
+        sudo install -m 0644 -o root -g root /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name} {mock_ami_customizer.systemd_services_path}/{mock_ami_customizer.local_customize_certs_timer_path.name}
+        sudo rm -f /tmp/{mock_ami_customizer.local_customize_certs_timer_path.name}
         sudo systemctl --quiet enable {mock_ami_customizer.local_customize_certs_timer_path.name}
         """.replace("\n", "").replace(" ", ""),
     ]
@@ -582,9 +576,8 @@ def test_create_ami_custom_service_success(mock_ami_customizer, mock_logger, moc
     tmp_service_path = f"/tmp/{file_local_path.name}"
     commands = [
         f"""
-        sudo mv {tmp_service_path} {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
+        sudo install -m 0644 -o root -g root {tmp_service_path} {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
+        sudo rm -f {tmp_service_path}
         sudo systemctl --quiet enable {file_local_path.name}
         """.replace("\n", "").replace(" ", "")
     ]
@@ -624,9 +617,8 @@ def test_create_ami_custom_service_command_failure(mock_ami_customizer, mock_log
 
     tmp_service_path = f"/tmp/{file_local_path.name}"
     command = f"""
-        sudo mv {tmp_service_path} {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
-        sudo chmod 755 {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
-        sudo chown root:root {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
+        sudo install -m 0644 -o root -g root {tmp_service_path} {mock_ami_customizer.systemd_services_path}/{file_local_path.name}
+        sudo rm -f {tmp_service_path}
         sudo systemctl --quiet enable {file_local_path.name}
         """.replace("\n", "").replace(" ", "")
 

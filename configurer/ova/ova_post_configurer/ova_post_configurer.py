@@ -118,7 +118,7 @@ def add_wazuh_starter_service() -> None:
     Steps performed:
     1. Copies the Wazuh starter service file to `/etc/systemd/system/wazuh-starter.service`.
     2. Copies the Wazuh starter timer file to `/etc/systemd/system/wazuh-starter.timer`.
-    3. Copies the Wazuh starter script file to `/etc/.wazuh-starter.sh`.
+    3. Copies the Wazuh starter script file to `/usr/libexec/wazuh-starter.sh`.
     4. Sets executable permissions (755) on the script file.
     5. Reloads the systemd daemon and enables the Wazuh starter service and timer.
 
@@ -129,7 +129,7 @@ def add_wazuh_starter_service() -> None:
     files_to_move = {
         f"{WAZUH_STARTER_PATH}/wazuh-starter.service": "/etc/systemd/system/wazuh-starter.service",
         f"{WAZUH_STARTER_PATH}/wazuh-starter.timer": "/etc/systemd/system/wazuh-starter.timer",
-        f"{WAZUH_STARTER_PATH}/wazuh-starter.sh": "/etc/.wazuh-starter.sh",
+        f"{WAZUH_STARTER_PATH}/wazuh-starter.sh": "/usr/libexec/wazuh-starter.sh",
     }
 
     for src, dst in files_to_move.items():
