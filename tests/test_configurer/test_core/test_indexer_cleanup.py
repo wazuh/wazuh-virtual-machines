@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from configurer.core.utils.indexer_cleanup import CLEAN_BUILD_INDICES_SCRIPT, clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import (
+    BUILD_ENGINE_IOC_PATHS,
+    CLEAN_BUILD_INDICES_SCRIPT,
+    clean_build_engine_iocs_command,
+    clean_build_indices_command,
+)
 
 # Answers like the indexer: the HTTP code on stdout, the body in the -o file. Logs every request.
 FAKE_CURL = r"""#!/bin/bash
@@ -123,3 +128,66 @@ def test_script_fails_when_an_index_is_left(run_script):
     assert ".opendistro-alerting-config" in result.stderr
     assert "wazuh-events-v5-security" in result.stderr
     assert "security-auditlogs" not in result.stderr
+
+
+@pytest.fixture
+def engine_data(tmp_path):
+    data = tmp_path / "data"
+    for rel in (
+        "kvdb-ioc/ioc_hashes_md5_d7e1/3721323c/000010.log",
+        "store/kvdb-ioc/status/0",
+        "store/ioc/remote-status/0",
+    ):
+        (data / rel).parent.mkdir(parents=True, exist_ok=True)
+        (data / rel).write_text("x")
+    (data / "iocs.ndjson").write_text("{}\n")
+    # Shipped by the package or written by other syncs: kept.
+    for rel in ("store/enrichment/ioc/0", "store/geo/mmdb/0", "mmdb/GeoLite2-City.mmdb", "content/ruleset"):
+        (data / rel).parent.mkdir(parents=True, exist_ok=True)
+        (data / rel).write_text("x")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "systemctl").write_text('#!/bin/bash\n[ "${FAKE_INDEXER}" = active ]\n')
+    (bin_dir / "sudo").write_text('#!/bin/bash\nexec "$@"\n')
+    for name in ("systemctl", "sudo"):
+        (bin_dir / name).chmod(0o755)
+
+    def run(indexer="inactive"):
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_INDEXER": indexer}
+        return subprocess.run(
+            ["bash"], input=clean_build_engine_iocs_command(data_dir=data), env=env, capture_output=True, text=True
+        )
+
+    return data, run
+
+
+def test_clean_build_engine_iocs_command_removes_the_build_iocs(engine_data):
+    data, run = engine_data
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    for rel in BUILD_ENGINE_IOC_PATHS:
+        assert not (data / rel).exists()
+    for rel in ("store/enrichment/ioc/0", "store/geo/mmdb/0", "mmdb/GeoLite2-City.mmdb", "content/ruleset"):
+        assert (data / rel).exists()
+
+
+def test_clean_build_engine_iocs_command_runs_again_without_errors(engine_data):
+    _, run = engine_data
+
+    assert run().returncode == 0
+    assert run().returncode == 0
+
+
+def test_clean_build_engine_iocs_command_fails_while_the_indexer_runs(engine_data):
+    data, run = engine_data
+
+    result = run(indexer="active")
+
+    # The Engine runs inside the indexer: nothing is removed under it.
+    assert result.returncode == 1
+    assert "wazuh-indexer is running" in result.stderr
+    for rel in BUILD_ENGINE_IOC_PATHS:
+        assert (data / rel).exists()

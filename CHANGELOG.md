@@ -101,6 +101,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1122](https://github.com/wazuh/wazuh-virtual-machines/issues/1122) | Fill the free space of the OVA disk with zeros before the export, so the OVA does not carry the data the build deletes, and remove the IoC data that the indexer's Engine stores during the build in the OVA and AMI |
 | [#1118](https://github.com/wazuh/wazuh-virtual-machines/issues/1118) | Wait for the first content sync of the indexer before cleaning it in the OVA and AMI builds, also delete the detection, alerting, job lock and ISM history indices it leaves, and fail the build if any of them is left |
 | [#1105](https://github.com/wazuh/wazuh-virtual-machines/issues/1105) | Show the VM address in the OVA console banner, and explain in the OVA docs why the VirtualBox graphics controller is still set by hand |
 | [#1076](https://github.com/wazuh/wazuh-virtual-machines/issues/1076) | Fix the OVA workflow inputs in the docs (`wazuh_package_type` values `prod`, `pre-prod` and `dev`, and `ova_revision` examples `1` and `0`), the Python version required for development and the dependencies and deleted indexes listed for the OVA configurers |

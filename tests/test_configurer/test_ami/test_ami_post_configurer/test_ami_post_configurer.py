@@ -8,7 +8,7 @@ import pytest
 from configurer.ami.ami_post_configurer.ami_post_configurer import AmiPostConfigurer
 from configurer.ami.ami_post_configurer.create_service_directory import generate_yaml
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
 from utils.enums import RemoteDirectories
 
 
@@ -198,7 +198,7 @@ def test_stop_wazuh_manager(mock_ami_post_configurer, mock_exec_command, mock_pa
 def test_stop_wazuh_indexer(
     mock_exec_with_status, mock_ami_post_configurer, mock_exec_command, mock_paramiko, mock_logger
 ):
-    mock_exec_with_status.return_value = ("Indices created at build time deleted", "", 0)
+    mock_exec_with_status.return_value = ("", "", 0)
     manager = MagicMock()
     manager.attach_mock(mock_exec_with_status, "exec_command_with_status")
     manager.attach_mock(mock_exec_command, "exec_command")
@@ -212,6 +212,8 @@ def test_stop_wazuh_indexer(
         call.exec_command(command="sudo /usr/share/wazuh-indexer/bin/indexer-security-init.sh", client=client),
         call.exec_command_with_status(command=clean_build_indices_command(wait_for_sync=False), client=client),
         call.exec_command(command="sudo systemctl stop wazuh-indexer", client=client),
+        # The Engine runs inside the indexer, so its IoC data is removed once the indexer is stopped.
+        call.exec_command_with_status(command=clean_build_engine_iocs_command(), client=client),
         call.exec_command(command="sudo systemctl --quiet disable wazuh-indexer", client=client),
     ]
 
@@ -241,6 +243,26 @@ def test_clean_build_indices_fail(mock_exec_with_status, mock_ami_post_configure
         mock_ami_post_configurer.clean_build_indices(mock_paramiko.return_value)
 
     mock_logger.error.assert_called_once_with("Error deleting the indices created at build time")
+
+
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_build_engine_iocs(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("", "", 0)
+
+    mock_ami_post_configurer.clean_build_engine_iocs(mock_paramiko.return_value)
+
+    mock_exec_with_status.assert_called_once_with(
+        command=clean_build_engine_iocs_command(), client=mock_paramiko.return_value
+    )
+    mock_logger.info_success.assert_any_call("IoC data of the indexer's Engine removed")
+
+
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_build_engine_iocs_fail(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("", "ERROR: wazuh-indexer is running", 1)
+
+    with pytest.raises(RuntimeError, match="wazuh-indexer is running"):
+        mock_ami_post_configurer.clean_build_engine_iocs(mock_paramiko.return_value)
 
 
 @patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")

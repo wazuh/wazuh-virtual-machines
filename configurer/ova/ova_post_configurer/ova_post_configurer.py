@@ -1,11 +1,13 @@
+import errno
 import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
 from configurer.utils import run_command
 from generic.helpers import add_content_to_file, modify_file
 from utils import Logger, RemoteDirectories
@@ -16,6 +18,9 @@ STATIC_PATH = "configurer/ova/ova_post_configurer/static"
 SCRIPTS_PATH = "configurer/ova/ova_post_configurer/scripts"
 WAZUH_STARTER_PATH = f"{SCRIPTS_PATH}/wazuh-starter"
 UTILS_PATH = "utils"
+ZERO_FILL_FILE = Path("/zero-fill")
+ZERO_FILL_REPORT_SECONDS = 60
+
 
 def set_hostname() -> None:
     """
@@ -502,6 +507,61 @@ def purge_build_credentials() -> None:
     logger.info_success("Build-time credentials, certificates and CA removed.")
 
 
+def clean_build_engine_iocs() -> None:
+    """
+    Removes the IoC data that the indexer's Engine stored at build time, with the indexer stopped.
+
+    Raises:
+        RuntimeError: If the indexer is still running or a file cannot be removed.
+    """
+    logger.debug("Removing the IoC data of the indexer's Engine.")
+    result = run_command(clean_build_engine_iocs_command(), output=True)
+    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
+    if returncode != 0:
+        raise RuntimeError(f"Error removing the IoC data of the indexer's Engine: {stderr or stdout}")
+    logger.info_success("IoC data of the indexer's Engine removed.")
+
+
+def zero_fill_free_space(fill_file: Path = ZERO_FILL_FILE, report_seconds: float = ZERO_FILL_REPORT_SECONDS) -> None:
+    """
+    Fills the free space of the root file system with zeros, then removes them.
+
+    The build writes data that it deletes later: the content of the first CTI sync and the package
+    RPMs. Deleting a file does not clear its blocks, and the OVA export keeps every block that is not
+    all zeros, so without this step the OVA carries that deleted data.
+
+    Args:
+        fill_file (Path): The file written with zeros. Only changed by the tests.
+        report_seconds (float): Seconds between progress lines, which keep the SSH session of the
+            build busy. Only changed by the tests.
+
+    Raises:
+        OSError: If writing the zeros fails for any reason other than a full disk.
+    """
+    logger.debug("Filling the free space with zeros.")
+    block = bytes(1024 * 1024)
+    written = 0
+    last_report = time.monotonic()
+    fd = os.open(fill_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        try:
+            while True:
+                written += os.write(fd, block)
+                if time.monotonic() - last_report >= report_seconds:
+                    logger.debug(f"{written // 2**30} GiB of zeros written")
+                    last_report = time.monotonic()
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+        # The zeros must reach the disk before the file is removed, or the kernel can drop them.
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+        fill_file.unlink(missing_ok=True)
+        os.sync()
+    logger.info_success(f"Free space filled with zeros ({written // 2**30} GiB).")
+
+
 def generalize_image(root: Path = Path("/")) -> None:
     """
     Removes everything that would be shared by every VM deployed from this OVA and locks the build-time access.
@@ -572,10 +632,10 @@ def main() -> None:
     2. Stops the Wazuh Manager service.
     3. Deletes the indices created at build time, once the first content sync ended (`clean_build_indices`).
     4. Re-runs the security-init, then checks the indices again.
-    5. Stops and disable Wazuh services.
+    5. Stops and disable Wazuh services, then removes the IoC data of the indexer's Engine (`clean_build_engine_iocs`).
     6. Removes the credentials, certificates and CA resolved at build time (`purge_build_credentials`).
     7. Cleans up the system by calling `steps_clean`.
-    7. Applies post-configuration changes, including:
+    8. Applies post-configuration changes, including:
         - Creating network configuration.
         - Changing SSH cryptographic policies.
         - Modifying the SSH configuration to:
@@ -583,7 +643,8 @@ def main() -> None:
             - Enable password authentication by replacing `PasswordAuthentication no` with `PasswordAuthentication yes`.
             - Append `PermitRootLogin no` to the SSH configuration file.
         - Performing additional cleanup tasks.
-    8. Generalizes the image (`generalize_image`). This must be the last step.
+    9. Fills the free space with zeros (`zero_fill_free_space`), so the OVA does not carry deleted data.
+    10. Generalizes the image (`generalize_image`). This must be the last step.
 
     Returns:
         None
@@ -613,6 +674,8 @@ def main() -> None:
     ]
     run_command(commands)
 
+    clean_build_engine_iocs()
+
     purge_build_credentials()
 
     steps_clean()
@@ -621,6 +684,7 @@ def main() -> None:
     post_conf_create_network_config()
     configure_ssh()
     post_conf_clean()
+    zero_fill_free_space()
     generalize_image()
     logger.info_success("OVA PostConfigurer completed.")
 

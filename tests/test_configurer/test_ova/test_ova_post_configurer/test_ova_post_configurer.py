@@ -1,3 +1,5 @@
+import errno
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, call, mock_open, patch
@@ -5,13 +7,14 @@ from unittest.mock import MagicMock, call, mock_open, patch
 import pytest
 
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
 from configurer.ova.ova_post_configurer.ova_post_configurer import (
     SCRIPTS_PATH,
     STATIC_PATH,
     UTILS_PATH,
     WAZUH_STARTER_PATH,
     add_wazuh_starter_service,
+    clean_build_engine_iocs,
     clean_build_indices,
     clean_generated_logs,
     config_grub,
@@ -31,6 +34,7 @@ from configurer.ova.ova_post_configurer.ova_post_configurer import (
     steps_clean,
     steps_system_config,
     update_jvm_heap,
+    zero_fill_free_space,
 )
 
 
@@ -618,6 +622,8 @@ def test_purge_build_credentials_fail(mock_run_command):
         purge_build_credentials()
 
 
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.clean_build_engine_iocs")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.zero_fill_free_space")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.generalize_image")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.steps_system_config")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.steps_clean")
@@ -635,9 +641,14 @@ def test_main(
     mock_steps_clean,
     mock_steps_system_config,
     mock_generalize_image,
+    mock_zero_fill_free_space,
+    mock_clean_build_engine_iocs,
     mock_run_command,
 ):
     manager = MagicMock()
+    manager.attach_mock(mock_clean_build_engine_iocs, "clean_build_engine_iocs")
+    manager.attach_mock(mock_purge_build_credentials, "purge_build_credentials")
+    manager.attach_mock(mock_zero_fill_free_space, "zero_fill_free_space")
     manager.attach_mock(mock_post_conf_clean, "post_conf_clean")
     manager.attach_mock(mock_generalize_image, "generalize_image")
     manager.attach_mock(mock_clean_build_indices, "clean_build_indices")
@@ -660,8 +671,12 @@ def test_main(
     ]
     assert indexer_steps[3][0] == "run_command"
 
-    # generalize_image expires the build's login, so nothing can run after it.
-    assert manager.mock_calls[-1] == call.generalize_image()
+    # The Engine runs inside the indexer, so its IoC data is removed once the indexer is stopped.
+    stop = manager.mock_calls.index(indexer_steps[3])
+    assert manager.mock_calls[stop + 1 : stop + 3] == [call.clean_build_engine_iocs(), call.purge_build_credentials()]
+
+    # The zeros go after every other cleanup, and generalize_image expires the build's login, so nothing runs after it.
+    assert manager.mock_calls[-3:] == [call.post_conf_clean(), call.zero_fill_free_space(), call.generalize_image()]
 
     mock_steps_system_config.assert_called_once()
 
@@ -726,3 +741,78 @@ def test_generalize_image(tmp_path, mock_run_command, root_hash):
 def test_generalize_image_fails_on_leftovers(tmp_path, mock_run_command, kwargs, error):
     with pytest.raises(RuntimeError, match=error):
         generalize_image(root=_generalized_root(tmp_path, **kwargs))
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.run_command")
+def test_clean_build_engine_iocs(mock_run_command):
+    mock_run_command.return_value = ([""], [""], [0])
+
+    clean_build_engine_iocs()
+
+    mock_run_command.assert_called_once_with(clean_build_engine_iocs_command(), output=True)
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.run_command")
+def test_clean_build_engine_iocs_fail(mock_run_command):
+    mock_run_command.return_value = ([""], ["ERROR: wazuh-indexer is running"], [1])
+
+    with pytest.raises(RuntimeError, match="wazuh-indexer is running"):
+        clean_build_engine_iocs()
+
+
+def _write_until_full(blocks_before_full, error=errno.ENOSPC):
+    real_write = os.write
+    calls = {"n": 0}
+
+    def fake_write(fd, data):
+        calls["n"] += 1
+        if calls["n"] > blocks_before_full:
+            raise OSError(error, os.strerror(error))
+        return real_write(fd, data)
+
+    return fake_write
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.sync")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.fsync")
+def test_zero_fill_free_space(mock_fsync, mock_sync, tmp_path):
+    fill_file = tmp_path / "zero-fill"
+
+    with patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.write", side_effect=_write_until_full(3)):
+        zero_fill_free_space(fill_file=fill_file)
+
+    # A full disk is the expected end: the zeros are flushed before the file is removed.
+    mock_fsync.assert_called_once()
+    assert not fill_file.exists()
+    mock_sync.assert_called_once()
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.logger")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.sync")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.fsync")
+def test_zero_fill_free_space_reports_progress(mock_fsync, mock_sync, mock_logger, tmp_path):
+    with patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.write", side_effect=_write_until_full(3)):
+        zero_fill_free_space(fill_file=tmp_path / "zero-fill", report_seconds=0)
+
+    # A line per block here, one a minute in the build: they keep its SSH session busy.
+    progress = [c for c in mock_logger.debug.call_args_list if "GiB of zeros written" in c.args[0]]
+    assert len(progress) == 3
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.sync")
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.os.fsync")
+def test_zero_fill_free_space_fail(mock_fsync, mock_sync, tmp_path):
+    fill_file = tmp_path / "zero-fill"
+
+    with (
+        patch(
+            "configurer.ova.ova_post_configurer.ova_post_configurer.os.write",
+            side_effect=_write_until_full(2, errno.EIO),
+        ),
+        pytest.raises(OSError, match="Input/output error"),
+    ):
+        zero_fill_free_space(fill_file=fill_file)
+
+    # Any other error fails the build, and the file is removed anyway so the disk is not left full.
+    mock_fsync.assert_not_called()
+    assert not fill_file.exists()

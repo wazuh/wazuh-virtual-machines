@@ -11,20 +11,21 @@ Once the **Provisioner and Core Configurer** have been executed, the Wazuh compo
 2. **FIPS** (Federal Information Processing Standards) is enabled on the VM.  
 3. **JVM** heap size is updated to a quarter of the total RAM. The `updateIndexerHeap.service` runs only on the first boot of the deployed VM, before the Wazuh indexer starts, so the heap is sized against the RAM of the final host; it then disables itself, so a heap changed later in `/etc/wazuh-indexer/jvm.options` is kept across reboots.
 4. Added `wazuh-starter` service which is responsible for raising each Wazuh component correctly.  
-5. The `root` password is not set (it is locked at the end, see step 18).  
+5. The `root` password is not set (it is locked at the end, see step 19).  
 6. Changed the VM hostname to `wazuh`.  
 7. Disable the SSH connection to the `root` user.  
 8. Enable SSH connection via password.  
 9. Execute the `messages.sh` script which adds welcome messages, with the Wazuh version from `VERSION.json`, both at machine startup and login. The startup message also shows the dashboard URL with the current address of `eth0`, through the agetty escape `\4{eth0}`.  
 10. Afterwards the `wazuh-manager` and `wazuh-agent` are stopped and the indexer data the build created is deleted (`clean-build-indices.sh`, see below).  
 11. The `security-init.sh` is executed, and the indices are checked again: the build fails if any of them is back.  
-12. Stop `wazuh-indexer` and `wazuh-dashboard` services and disable every Wazuh service (`wazuh-starter` starts them in order on first boot).  
+12. Stop `wazuh-indexer` and `wazuh-dashboard` services and disable every Wazuh service (`wazuh-starter` starts them in order on first boot). Then the IoC data of the indexer's Engine is removed (see below).  
 13. The credentials, certificates and CA resolved at build time are removed (see below).  
 14. Cleanup tasks are executed, including the provisioner's working directory (`~/wazuh-configure`, with the package RPMs).  
 15. A network configuration file is created which ensures that a network interface is raised with **DHCP** on **IPv4** accessible.  
 16. **SSH** is configured to use modern and secure cryptographic algorithms, in accordance with **FIPS** activation.  
 17. Further cleanup of logs, command history, package cache and restart of the `sshd` service.  
-18. The image is generalized (`generalize_image`), as the last step: the SSH `authorized_keys` of every user (with the Vagrant insecure public key) and the SSH host keys are removed, `/etc/machine-id` is emptied, `ec2-user` (created by cloud-init), its sudoers file and the unused `ifcfg-eth0` are removed, the `root` password is locked and the `wazuh-user` password is expired (`chage -d 0`), so it must be changed on the first login. The result is verified and the build fails if anything is left. After this step the build cannot log in to the VM any more, so the OVA builder powers it off through ACPI instead of `vagrant halt`.  
+18. The free space of the disk is filled with zeros, which are then removed (`zero_fill_free_space`, see below).  
+19. The image is generalized (`generalize_image`), as the last step: the SSH `authorized_keys` of every user (with the Vagrant insecure public key) and the SSH host keys are removed, `/etc/machine-id` is emptied, `ec2-user` (created by cloud-init), its sudoers file and the unused `ifcfg-eth0` are removed, the `root` password is locked and the `wazuh-user` password is expired (`chage -d 0`), so it must be changed on the first login. The result is verified and the build fails if anything is left. After this step the build cannot log in to the VM any more, so the OVA builder powers it off through ACPI instead of `vagrant halt`.  
 
 ## Indexer data created at build time
 
@@ -42,6 +43,20 @@ On its first start, the indexer's content manager runs a CTI sync. It creates th
 Every request uses the admin certificate: `.opendistro-alerting-config` is a system index, and the `admin` user gets HTTP 403 when it deletes it. The first boot creates all of them again.
 
 The audit log data stream (`security-auditlogs`) is deleted too, but every audited request creates it again, so the image keeps the audit events of the last build requests.
+
+The same sync also loads the IoCs into the Engine that runs inside the indexer, about 500 MiB on disk. Once the indexer is stopped, the build removes them from `/usr/share/wazuh-indexer/engine/data`:
+
+- `iocs.ndjson`, the IoC file the indexer gives to the Engine.
+- `kvdb-ioc/`, the IoC databases.
+- `store/kvdb-ioc/` and `store/ioc/`, the Engine records of those databases and the hash of the last IoC file loaded. With the hash left, the Engine would skip the next load of the same IoCs.
+
+The Engine then starts on first boot as it does after the package install, with empty IoC databases, and the first sync loads the IoCs again. The content manager snapshots (`*.stable.zip`) are kept: they are the fallback of the sync when the CTI cannot be reached.
+
+## Free space filled with zeros
+
+The build writes data that it deletes later: the content of the first CTI sync (see above) and the package RPMs. Deleting a file does not clear its blocks, and `vboxmanage export` keeps every block of the disk that is not all zeros, so the OVA would carry all that deleted data.
+
+`zero_fill_free_space` writes zeros to `/zero-fill` until the disk is full, flushes them to the disk and removes the file. It prints a line every minute, so the SSH session of the build is never idle. A full disk is the expected end; any other write error fails the build, and the file is removed anyway.
 
 ## Credentials and certificates: each package's own, issued per VM on first boot
 
