@@ -158,7 +158,7 @@ def test_add_wazuh_starter_service(mock_chmod, mock_run_command, mock_os_path_ex
         in [
             "/etc/systemd/system/wazuh-starter.service",
             "/etc/systemd/system/wazuh-starter.timer",
-            "/etc/.wazuh-starter.sh",
+            "/usr/libexec/wazuh-starter.sh",
         ]
     )
 
@@ -168,7 +168,7 @@ def test_add_wazuh_starter_service(mock_chmod, mock_run_command, mock_os_path_ex
         [
             call("/etc/systemd/system/wazuh-starter.service"),
             call("/etc/systemd/system/wazuh-starter.timer"),
-            call("/etc/.wazuh-starter.sh"),
+            call("/usr/libexec/wazuh-starter.sh"),
         ],
         any_order=True,
     )
@@ -183,12 +183,12 @@ def test_add_wazuh_starter_service(mock_chmod, mock_run_command, mock_os_path_ex
                 f"{WAZUH_STARTER_PATH}/wazuh-starter.timer",
                 "/etc/systemd/system/wazuh-starter.timer",
             ),
-            call(f"{WAZUH_STARTER_PATH}/wazuh-starter.sh", "/etc/.wazuh-starter.sh"),
+            call(f"{WAZUH_STARTER_PATH}/wazuh-starter.sh", "/usr/libexec/wazuh-starter.sh"),
         ],
         any_order=True,
     )
 
-    mock_chmod.assert_called_once_with("/etc/.wazuh-starter.sh", 0o755)
+    mock_chmod.assert_called_once_with("/usr/libexec/wazuh-starter.sh", 0o755)
 
     mock_run_command.assert_called_once_with(
         [
