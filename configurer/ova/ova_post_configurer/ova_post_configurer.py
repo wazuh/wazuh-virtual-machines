@@ -1,9 +1,13 @@
+import errno
 import json
 import os
 import shutil
+import subprocess
+import time
 from pathlib import Path
 
-from configurer.core.utils import indexer_request_command, purge_build_credentials_command
+from configurer.core.utils import purge_build_credentials_command
+from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
 from configurer.utils import run_command
 from generic.helpers import add_content_to_file, modify_file
 from utils import Logger, RemoteDirectories
@@ -14,6 +18,9 @@ STATIC_PATH = "configurer/ova/ova_post_configurer/static"
 SCRIPTS_PATH = "configurer/ova/ova_post_configurer/scripts"
 WAZUH_STARTER_PATH = f"{SCRIPTS_PATH}/wazuh-starter"
 UTILS_PATH = "utils"
+ZERO_FILL_FILE = Path("/zero-fill")
+ZERO_FILL_REPORT_SECONDS = 60
+
 
 def set_hostname() -> None:
     """
@@ -111,7 +118,7 @@ def add_wazuh_starter_service() -> None:
     Steps performed:
     1. Copies the Wazuh starter service file to `/etc/systemd/system/wazuh-starter.service`.
     2. Copies the Wazuh starter timer file to `/etc/systemd/system/wazuh-starter.timer`.
-    3. Copies the Wazuh starter script file to `/etc/.wazuh-starter.sh`.
+    3. Copies the Wazuh starter script file to `/usr/libexec/wazuh-starter.sh`.
     4. Sets executable permissions (755) on the script file.
     5. Reloads the systemd daemon and enables the Wazuh starter service and timer.
 
@@ -122,7 +129,7 @@ def add_wazuh_starter_service() -> None:
     files_to_move = {
         f"{WAZUH_STARTER_PATH}/wazuh-starter.service": "/etc/systemd/system/wazuh-starter.service",
         f"{WAZUH_STARTER_PATH}/wazuh-starter.timer": "/etc/systemd/system/wazuh-starter.timer",
-        f"{WAZUH_STARTER_PATH}/wazuh-starter.sh": "/etc/.wazuh-starter.sh",
+        f"{WAZUH_STARTER_PATH}/wazuh-starter.sh": "/usr/libexec/wazuh-starter.sh",
     }
 
     for src, dst in files_to_move.items():
@@ -454,37 +461,30 @@ def configure_ssh() -> None:
     run_command("systemctl restart sshd")
 
 
-def delete_wazuh_indexes() -> None:
+def clean_build_indices(wait_for_sync: bool = True) -> None:
     """
-    Deletes Wazuh indexer indexes and data streams.
+    Removes the indexer data the build created, with the indexer running.
 
-    This function removes all Wazuh-related indexes, data streams, and configuration
-    from the Wazuh indexer (OpenSearch) to ensure a clean state.
+    Runs clean-build-indices.sh: it waits for the first content sync of the indexer to end, deletes
+    the indices and data streams the build created (the Security Analytics detectors and their
+    Alerting monitors included), and fails if any of them is left.
 
-    Returns:
-        None
+    Args:
+        wait_for_sync (bool): Wait for the first content sync to end before deleting. False for a
+            run after an earlier one already waited.
+
+    Raises:
+        RuntimeError: If a delete fails or an index created at build time is left.
     """
-    logger.debug("Deleting Wazuh indexer indexes.")
-
-    indexes_to_delete = [
-        "wazuh-*",
-        "_data_stream/*",
-        ".wazuh-cti-consumers",
-        ".wazuh-threatintel-vulnerabilities-*",
-        ".wazuh-settings",
-        ".wazuh-content-manager-jobs",
-    ]
-
-    # Unlike 4.x, there is no default admin:admin: the indexer package generates the admin password at
-    # install time and publishes it to /etc/wazuh-indexer/export/credentials.env. It reaches curl through its
-    # standard input, never argv, and is never logged.
-    for index in indexes_to_delete:
-        result = run_command(indexer_request_command(method="DELETE", path=index), output=True)
-        http_code = result[0][0] if result else ""
-        if http_code == "401":
-            raise RuntimeError(f"Error removing index {index} (HTTP 401): the admin password was not accepted")
-        if http_code not in ("200", "404"):
-            logger.warning(f"Removing index {index} returned HTTP {http_code}")
+    logger.debug("Deleting the indices created at build time.")
+    # Not run_command: it captures the output, and the progress lines of the wait must reach the
+    # console to keep the SSH session of the build busy.
+    result = subprocess.run(clean_build_indices_command(wait_for_sync=wait_for_sync), shell=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Error deleting the indices created at build time (exit {result.returncode}), see the output above"
+        )
+    logger.info_success("Indices created at build time deleted.")
 
 
 def purge_build_credentials() -> None:
@@ -505,6 +505,61 @@ def purge_build_credentials() -> None:
     if returncode != 0:
         raise RuntimeError(f"Error removing the build-time credentials: {stderr or stdout}")
     logger.info_success("Build-time credentials, certificates and CA removed.")
+
+
+def clean_build_engine_iocs() -> None:
+    """
+    Removes the IoC data that the indexer's Engine stored at build time, with the indexer stopped.
+
+    Raises:
+        RuntimeError: If the indexer is still running or a file cannot be removed.
+    """
+    logger.debug("Removing the IoC data of the indexer's Engine.")
+    result = run_command(clean_build_engine_iocs_command(), output=True)
+    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
+    if returncode != 0:
+        raise RuntimeError(f"Error removing the IoC data of the indexer's Engine: {stderr or stdout}")
+    logger.info_success("IoC data of the indexer's Engine removed.")
+
+
+def zero_fill_free_space(fill_file: Path = ZERO_FILL_FILE, report_seconds: float = ZERO_FILL_REPORT_SECONDS) -> None:
+    """
+    Fills the free space of the root file system with zeros, then removes them.
+
+    The build writes data that it deletes later: the content of the first CTI sync and the package
+    RPMs. Deleting a file does not clear its blocks, and the OVA export keeps every block that is not
+    all zeros, so without this step the OVA carries that deleted data.
+
+    Args:
+        fill_file (Path): The file written with zeros. Only changed by the tests.
+        report_seconds (float): Seconds between progress lines, which keep the SSH session of the
+            build busy. Only changed by the tests.
+
+    Raises:
+        OSError: If writing the zeros fails for any reason other than a full disk.
+    """
+    logger.debug("Filling the free space with zeros.")
+    block = bytes(1024 * 1024)
+    written = 0
+    last_report = time.monotonic()
+    fd = os.open(fill_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        try:
+            while True:
+                written += os.write(fd, block)
+                if time.monotonic() - last_report >= report_seconds:
+                    logger.debug(f"{written // 2**30} GiB of zeros written")
+                    last_report = time.monotonic()
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+        # The zeros must reach the disk before the file is removed, or the kernel can drop them.
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+        fill_file.unlink(missing_ok=True)
+        os.sync()
+    logger.info_success(f"Free space filled with zeros ({written // 2**30} GiB).")
 
 
 def generalize_image(root: Path = Path("/")) -> None:
@@ -575,12 +630,12 @@ def main() -> None:
     This function performs the following tasks:
     1. Configures the system using the `steps_system_config` function.
     2. Stops the Wazuh Manager service.
-    3. Deletes specific Wazuh indexes.
-    4. Re-runs the security-init.
-    5. Stops and disable Wazuh services.
+    3. Deletes the indices created at build time, once the first content sync ended (`clean_build_indices`).
+    4. Re-runs the security-init, then checks the indices again.
+    5. Stops and disable Wazuh services, then removes the IoC data of the indexer's Engine (`clean_build_engine_iocs`).
     6. Removes the credentials, certificates and CA resolved at build time (`purge_build_credentials`).
     7. Cleans up the system by calling `steps_clean`.
-    7. Applies post-configuration changes, including:
+    8. Applies post-configuration changes, including:
         - Creating network configuration.
         - Changing SSH cryptographic policies.
         - Modifying the SSH configuration to:
@@ -588,7 +643,8 @@ def main() -> None:
             - Enable password authentication by replacing `PasswordAuthentication no` with `PasswordAuthentication yes`.
             - Append `PermitRootLogin no` to the SSH configuration file.
         - Performing additional cleanup tasks.
-    8. Generalizes the image (`generalize_image`). This must be the last step.
+    9. Fills the free space with zeros (`zero_fill_free_space`), so the OVA does not carry deleted data.
+    10. Generalizes the image (`generalize_image`). This must be the last step.
 
     Returns:
         None
@@ -599,9 +655,11 @@ def main() -> None:
 
     run_command("systemctl stop wazuh-manager")
     run_command("systemctl stop wazuh-agent")
-    delete_wazuh_indexes()
+    clean_build_indices()
 
     run_command("bash /usr/share/wazuh-indexer/bin/indexer-security-init.sh -ho 127.0.0.1")
+    # Checked again right before the indexer stops, so nothing created meanwhile is left.
+    clean_build_indices(wait_for_sync=False)
 
     # Every Wazuh service is left disabled, the indexer included: wazuh-starter starts them one by one
     # on first boot, once this VM's certificates are in place, and enables them afterwards. An indexer
@@ -616,6 +674,8 @@ def main() -> None:
     ]
     run_command(commands)
 
+    clean_build_engine_iocs()
+
     purge_build_credentials()
 
     steps_clean()
@@ -624,6 +684,7 @@ def main() -> None:
     post_conf_create_network_config()
     configure_ssh()
     post_conf_clean()
+    zero_fill_free_space()
     generalize_image()
     logger.info_success("OVA PostConfigurer completed.")
 
