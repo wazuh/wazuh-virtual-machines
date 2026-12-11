@@ -42,6 +42,8 @@ On its first start, the indexer's content manager runs a CTI sync. It creates th
 
 Every request uses the admin certificate: `.opendistro-alerting-config` is a system index, and the `admin` user gets HTTP 403 when it deletes it. The first boot creates all of them again.
 
+During the build the indexer runs with the default heap of its package (1 GB), and the sync fills it: while it is nearly full, the indexer refuses requests for a moment with HTTP 429 (`circuit_breaking_exception`). The script sends such a request again every 5 seconds, for up to 2 minutes.
+
 The audit log data stream (`security-auditlogs`) is deleted too, but every audited request creates it again, so the image keeps the audit events of the last build requests.
 
 The same sync also loads the IoCs into the Engine that runs inside the indexer, about 500 MiB on disk. Once the indexer is stopped, the build removes them from `/usr/share/wazuh-indexer/engine/data`:
