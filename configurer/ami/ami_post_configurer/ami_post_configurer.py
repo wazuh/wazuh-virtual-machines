@@ -6,7 +6,7 @@ import paramiko
 
 from configurer.ami.ami_post_configurer.create_service_directory import create_directory_structure, generate_yaml
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
 from generic import exec_command, exec_command_with_status, modify_file, remote_connection
 from models import Inventory
 from utils import Logger, RemoteDirectories
@@ -274,7 +274,8 @@ class AmiPostConfigurer:
     def stop_wazuh_indexer(self, client: paramiko.SSHClient) -> None:
         """
         Stop and disable the Wazuh indexer service. Before stopping, it deletes the indices created at build time,
-        runs the security init script, and checks the indices again.
+        runs the security init script, and checks the indices again. After stopping, it removes the IoC data of
+        the indexer's Engine.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -288,7 +289,31 @@ class AmiPostConfigurer:
         # Checked again right before the indexer stops, so nothing created meanwhile is left.
         self.clean_build_indices(client=client, wait_for_sync=False)
         self.stop_service("wazuh-indexer", client=client)
+        self.clean_build_engine_iocs(client=client)
         self.disable_service("wazuh-indexer", client=client)
+
+    def clean_build_engine_iocs(self, client: paramiko.SSHClient) -> None:
+        """
+        Remove the IoC data that the indexer's Engine stored at build time, with the indexer stopped.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If the indexer is still running or a file cannot be removed.
+        """
+
+        logger.debug("Removing the IoC data of the indexer's Engine")
+
+        output, error_output, returncode = exec_command_with_status(
+            command=clean_build_engine_iocs_command(), client=client
+        )
+        if returncode != 0:
+            raise RuntimeError(
+                f"Error removing the IoC data of the indexer's Engine: {error_output.strip() or output.strip()}"
+            )
+
+        logger.info_success("IoC data of the indexer's Engine removed")
 
     def purge_build_credentials(self, client: paramiko.SSHClient) -> None:
         """

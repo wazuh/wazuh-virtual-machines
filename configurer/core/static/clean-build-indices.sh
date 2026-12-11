@@ -58,11 +58,26 @@ BUILD_INDICES=(
     ".opendistro-ism-managed-index-history-*"
 )
 
+# The indexer answers HTTP 429 for a moment while its memory is nearly full, as it is during the
+# first sync with the default heap of the build: such a request is sent again.
+BUSY_RETRIES=24
+BUSY_RETRY_SECONDS=5
+
 # Sends one request to the indexer and prints the HTTP code, 000 if the indexer did not answer.
+# A 429 is retried every BUSY_RETRY_SECONDS, up to BUSY_RETRIES times.
 # The body goes to the file given as third argument, or is dropped.
 request() {
-    curl -s -k --cert "${ADMIN_CERT}" --key "${ADMIN_KEY}" -o "${3:-/dev/null}" -w '%{http_code}' \
-        -X "$1" "${INDEXER_URL}/$2" || true
+    local code tries=0
+    while :; do
+        code=$(curl -s -k --cert "${ADMIN_CERT}" --key "${ADMIN_KEY}" -o "${3:-/dev/null}" -w '%{http_code}' \
+            -X "$1" "${INDEXER_URL}/$2" || true)
+        if [ "${code}" != "429" ] || [ "${tries}" -ge "${BUSY_RETRIES}" ]; then
+            break
+        fi
+        tries=$((tries + 1))
+        sleep "${BUSY_RETRY_SECONDS}"
+    done
+    printf '%s' "${code}"
 }
 
 wait_for_content_sync() {
@@ -103,17 +118,19 @@ delete_build_indices() {
 
 # Fails if any index of the list, or any data stream but the audit log, is still there.
 check_build_indices() {
-    local patterns body left
+    local patterns body left code
     body=$(mktemp)
     patterns=$(IFS=,; echo "${BUILD_INDICES[*]}")
-    if [ "$(request GET "_cat/indices/${patterns}?h=index&expand_wildcards=all&ignore_unavailable=true" "${body}")" != "200" ]; then
-        echo "ERROR: could not list the indices" >&2
+    code=$(request GET "_cat/indices/${patterns}?h=index&expand_wildcards=all&ignore_unavailable=true" "${body}")
+    if [ "${code}" != "200" ]; then
+        echo "ERROR: could not list the indices (HTTP ${code})" >&2
         rm -f "${body}"
         exit 1
     fi
     left=$(tr -d ' ' < "${body}")
-    if [ "$(request GET "_data_stream?filter_path=data_streams.name" "${body}")" != "200" ]; then
-        echo "ERROR: could not list the data streams" >&2
+    code=$(request GET "_data_stream?filter_path=data_streams.name" "${body}")
+    if [ "${code}" != "200" ]; then
+        echo "ERROR: could not list the data streams (HTTP ${code})" >&2
         rm -f "${body}"
         exit 1
     fi
