@@ -3,8 +3,8 @@ Credentials resolved by the Wazuh 5.0 packages.
 
 Each package publishes the passwords it owns in its own export/credentials.env, which is also the
 record the user reads them from: the indexer those of its users, the manager those of the Server
-API. Nothing here ever prints a password or passes one on a command line: a value read from the
-file goes to curl through its standard input (`curl -K -`), and the file is parsed, never sourced.
+API. Nothing here ever prints a password or passes one on a command line, and the file is parsed,
+never sourced.
 """
 
 import re
@@ -93,59 +93,6 @@ def read_credential(key: str, credentials_file: Path | None = None) -> str:
     if not value:
         raise KeyError(f"{key} is not set in {credentials_file}")
     return value
-
-
-def credential_shell_expression(key: str, credentials_file: Path | None = None) -> str:
-    """
-    Returns a shell command substitution that prints one password read from the credentials file.
-
-    Meant to be assigned to a shell variable on the host that holds the file, so the value never
-    travels back to the caller nor appears on a command line.
-
-    Args:
-        key (str): The key to read.
-        credentials_file (Path | None): The credentials file. Defaults to the owner's (credentials_file_for).
-
-    Returns:
-        str: e.g. `$(sudo sed -n 's/^KEY=//p' /etc/wazuh-indexer/export/credentials.env | tail -n 1 | sed ...)`.
-    """
-
-    credentials_file = credentials_file or credentials_file_for(key)
-
-    unquote = "sed -e 's/^\"\\(.*\\)\"$/\\1/' -e \"s/^'\\(.*\\)'$/\\1/\""
-    return f"$(sudo sed -n 's/^{key}=//p' {credentials_file} | tail -n 1 | {unquote})"
-
-
-def indexer_request_command(
-    method: str,
-    path: str,
-    user: str = "admin",
-    key: str = CredentialKey.INDEXER_ADMIN,
-    url: str = "https://127.0.0.1:9200",
-) -> str:
-    """
-    Builds a shell command that sends one request to the indexer as `user`, printing the HTTP code.
-
-    The password is read from the credentials file into a variable and handed to curl through its
-    standard input (`-K -`), the same as `curl -u user:password` without the password in argv.
-
-    Args:
-        method (str): The HTTP method, e.g. "DELETE".
-        path (str): The path after the indexer URL, e.g. "wazuh-*".
-        user (str): The indexer user. Defaults to "admin".
-        key (str): The credentials key holding that user's password.
-        url (str): The indexer base URL.
-
-    Returns:
-        str: The shell command.
-    """
-
-    return (
-        f"WAZUH_PW={credential_shell_expression(key)}; "
-        f"printf 'user = \"%s:%s\"\\n' '{user}' \"$WAZUH_PW\" | "
-        f"sudo curl -s -k -K - -o /dev/null -w '%{{http_code}}' -X {method} '{url}/{path}'; "
-        "unset WAZUH_PW"
-    )
 
 
 def purge_build_credentials_command(script: Path = PURGE_BUILD_CREDENTIALS_SCRIPT) -> str:
