@@ -391,8 +391,7 @@ function install_credentials() {
   # this VM's addresses and publishes its export/. Safe to run again after a failed first boot: a
   # resolver keeps a complete pair and a CA it finds.
   wait_for_network_address
-  # No sudo: the unit already runs as root, and SELinux denies the starter (init_t) running sudo
-  # (sudo_exec_t); it only worked because the OVA runs SELinux in permissive mode.
+  # No sudo: the unit already runs as root.
   local resolver
   for resolver in "${credential_resolvers[@]}"; do
     logger "Running ${resolver} --install"
@@ -409,10 +408,13 @@ function install_credentials() {
 function clean_configuration(){
   logger "Cleaning configuration files"
   eval "rm -rf /var/log/wazuh-starter.log"
-  # Disable the units before removing them, so no dangling symlink is left in the *.wants directories.
+  # Disable the units before removing them, so no dangling symlink is left in the *.wants directories
+  # (`disable` reloads systemd itself, while the files still exist).
+  # No `daemon-reload` after the removal: this runs inside the unit's own start job, and a reload without
+  # the unit file drops its Type=oneshot, so systemd applies the default start timeout and marks the unit
+  # failed. systemd forgets the unit on the next boot.
   systemctl --quiet disable wazuh-starter.timer wazuh-starter.service 2>/dev/null || true
-  eval "rm -f /etc/.wazuh-starter.sh /etc/systemd/system/wazuh-starter.service /etc/systemd/system/wazuh-starter.timer"
-  systemctl daemon-reload || true
+  eval "rm -f /usr/libexec/wazuh-starter.sh /etc/systemd/system/wazuh-starter.service /etc/systemd/system/wazuh-starter.timer"
   # Each package's export/credentials.env is kept: it is where the user reads the generated passwords
   # from, and the peers import from it.
 }

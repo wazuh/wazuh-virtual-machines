@@ -4,9 +4,7 @@ import pytest
 
 from configurer.core.utils import (
     CredentialKey,
-    credential_shell_expression,
     credentials_file_for,
-    indexer_request_command,
     parse_credentials,
     purge_build_credentials_command,
     read_credential,
@@ -53,13 +51,6 @@ def test_read_credential_missing_or_empty_names_the_key_only(tmp_path: Path, key
     assert "Ab1." not in str(error.value)
 
 
-def test_credential_shell_expression_reads_the_key_from_the_file():
-    expression = credential_shell_expression(CredentialKey.INDEXER_ADMIN)
-
-    assert expression.startswith("$(")
-    assert "sudo sed -n 's/^WAZUH_INDEXER_ADMIN_PASSWORD=//p' /etc/wazuh-indexer/export/credentials.env" in expression
-
-
 @pytest.mark.parametrize(
     "key, path",
     [
@@ -73,17 +64,6 @@ def test_credential_shell_expression_reads_the_key_from_the_file():
 def test_each_key_is_read_from_its_owner_export(key, path):
     # The indexer publishes its users' passwords, the manager the Server API ones.
     assert credentials_file_for(key) == Path(path)
-    assert f" {path} " in credential_shell_expression(key)
-
-
-def test_indexer_request_command_sends_the_password_through_stdin():
-    command = indexer_request_command(method="DELETE", path="wazuh-*")
-
-    assert "-K -" in command
-    assert "-X DELETE 'https://127.0.0.1:9200/wazuh-*'" in command
-    assert "printf 'user = \"%s:%s\"\\n' 'admin' \"$WAZUH_PW\"" in command
-    assert "-u " not in command
-    assert "admin:admin" not in command
 
 
 def test_purge_build_credentials_command_runs_the_script_from_a_file_not_stdin():
