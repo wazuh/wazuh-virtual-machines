@@ -393,10 +393,12 @@ class AmiPreConfigurer:
         finally:
             sftp.close()
 
+        # `install` creates a new 0644 file, so it takes the SELinux context of the systemd directory
+        # instead of the /tmp one a `mv` would keep (systemd logs an AVC denial and an
+        # "is marked executable" warning otherwise).
         command = f"""
-        sudo mv {tmp_service_path} {self.systemd_services_path}/{file_local_path.name}
-        sudo chmod 755 {self.systemd_services_path}/{file_local_path.name}
-        sudo chown root:root {self.systemd_services_path}/{file_local_path.name}
+        sudo install -m 0644 -o root -g root {tmp_service_path} {self.systemd_services_path}/{file_local_path.name}
+        sudo rm -f {tmp_service_path}
         sudo systemctl --quiet enable {file_local_path.name}
         """
         _, error_output = exec_command(command=command, client=client)

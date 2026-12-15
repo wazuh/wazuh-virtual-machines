@@ -913,7 +913,10 @@ def clean_up() -> None:
     logger.debug("Cleaning up temporary files and directories...")
 
     # The units are disabled before they are removed, so no dangling symlink is left in the
-    # *.wants directories.
+    # *.wants directories (`disable` reloads systemd itself, while the files still exist).
+    # No `daemon-reload` after the removal: this runs inside the unit's own start job, and a reload
+    # without the unit file drops its Type=oneshot, so systemd applies the default start timeout and
+    # marks the unit failed. systemd forgets the unit on the next boot.
     command = f"""
     rm -rf {TEMP_DIR}
     rm -rf {LOGFILE}
@@ -921,7 +924,6 @@ def clean_up() -> None:
     rm -rf {SERVICE_NAME}
     rm -rf {SERVICE_TIMER_NAME}
     rm -rf {WAZUH_WARNING_SCRIPT}
-    systemctl daemon-reload || true
     """
     run_command(command=command, error_message="Error cleaning up")
     logger.debug("Clean up completed")
