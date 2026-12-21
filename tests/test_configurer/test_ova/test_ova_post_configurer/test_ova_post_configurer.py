@@ -259,7 +259,7 @@ def test_steps_system_config(
     mock_grow_root_filesystem,
     mock_run_command,
 ):
-    mock_json_load.return_value = {"version": "5.0.1", "stage": "alpha0"}
+    mock_json_load.return_value = {"version": "5.0.4", "stage": "alpha0"}
 
     steps_system_config()
 
@@ -280,7 +280,7 @@ def test_steps_system_config(
     mock_set_hostname.assert_called_once()
 
     mock_open_file.assert_any_call("VERSION.json")
-    mock_run_command.assert_any_call(f"sudo bash {SCRIPTS_PATH}/messages.sh no 5.0.1 wazuh-user")
+    mock_run_command.assert_any_call(f"sudo bash {SCRIPTS_PATH}/messages.sh no 5.0.4 wazuh-user")
 
 
 def test_messages_script_shows_version_in_both_banners(tmp_path):

@@ -1,6 +1,6 @@
 # Local OVA installation
 
-In this section, we describe how to create a virtual machine (VM) in Open Virtual Appliance (OVA) format with the Wazuh manager, dashboard, and indexer components pre-installed. To build it locally, we will use the `wazuh_local_ova` module from the [Wazuh Virtual Machines](https://github.com/wazuh/wazuh-virtual-machines/tree/v5.0.1/wazuh_local_ova) repository.
+In this section, we describe how to create a virtual machine (VM) in Open Virtual Appliance (OVA) format with the Wazuh manager, dashboard, and indexer components pre-installed. To build it locally, we will use the `wazuh_local_ova` module from the [Wazuh Virtual Machines](https://github.com/wazuh/wazuh-virtual-machines/tree/v5.0.4/wazuh_local_ova) repository.
 
 You need a system with a minimum of 8 CPU cores and 16 GB of RAM to build the virtual machine. Ensure that these dependencies are installed on the system:
 
@@ -31,7 +31,7 @@ The `--environment` option determines how the artifact URLs file is obtained:
 - **`pre-release`**: Downloads the artifact URLs file automatically from the Wazuh pre-release packages server.
 - **`dev`**: Uses a local artifact URLs file. The path to this file must be provided via `--packages-url-path`.
 
-The environment also names the build in the OVA metadata, which is the VM name suggested on import: `Wazuh v5.0.1 OVA` for `release`, `Wazuh v5.0.1-<STAGE> OVA` for `pre-release` (the stage defined in `VERSION.json`), and `Wazuh v5.0.1-dev OVA` for `dev`.
+The environment also names the build in the OVA metadata, which is the VM name suggested on import: `Wazuh v5.0.4 OVA` for `release`, `Wazuh v5.0.4-<STAGE> OVA` for `pre-release` (the stage defined in `VERSION.json`), and `Wazuh v5.0.4-dev OVA` for `dev`.
 
 ### Artifact URLs file (dev environment)
 
@@ -62,10 +62,10 @@ The `wazuh_ova_base_box` key is required. Its value must be a URL pointing to th
 
 Follow the steps below to create the Wazuh virtual machine:
 
-1. Clone the Wazuh Virtual Machines repository and select the Wazuh version you want to install in the OVA, in this case `5.0.1`:
+1. Clone the Wazuh Virtual Machines repository and select the Wazuh version you want to install in the OVA, in this case `5.0.4`:
 
    ```bash
-   git clone https://github.com/wazuh/wazuh-virtual-machines && cd wazuh-virtual-machines/ && git checkout v5.0.1
+   git clone https://github.com/wazuh/wazuh-virtual-machines && cd wazuh-virtual-machines/ && git checkout v5.0.4
    ```
 
 2. Execute the following command to build the OVA image. The command to use depends on the environment:
