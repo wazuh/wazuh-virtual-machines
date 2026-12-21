@@ -4,6 +4,7 @@
 
 - The `root` user cannot be identified by SSH and the instance can only be accessed through the `wazuh-user` user.
 - SSH authentication through passwords is disabled and the instance can only be accessed through a key pair. This means that only the user with the key pair has access to the instance.
+- Each instance generates its own `/etc/machine-id` on its first boot, so two instances launched from the same AMI do not share it.
 - To access the instance with a key pair, you need to download the key generated or stored in AWS. Then, run the following command to connect with the instance.
 
     ```bash
