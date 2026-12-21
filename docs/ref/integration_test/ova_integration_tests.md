@@ -58,7 +58,7 @@ flowchart TD
 | `pr_number` | Yes | — | PR number to test |
 | `pr_head_ref` | No | — | PR branch name; fetched from GitHub API if not provided |
 | `pr_head_sha` | No | — | PR commit SHA; fetched from GitHub API if not provided |
-| `wazuh_automation_reference` | No | `5.0.0` | Branch or tag of `wazuh-automation` to use |
+| `wazuh_automation_reference` | No | `5.0.1` | Branch or tag of `wazuh-automation` to use |
 
 ### pull_request (label) parameters
 
@@ -67,7 +67,7 @@ flowchart TD
 | `pr_number` | PR number from the event payload |
 | `pr_head_ref` | PR head branch from the event payload |
 | `pr_head_sha` | PR head SHA from the event payload |
-| `wazuh_automation_reference` | Base branch of the PR (`github.base_ref`), for example `5.0.0` |
+| `wazuh_automation_reference` | Base branch of the PR (`github.base_ref`), for example `5.0.1` |
 
 ---
 
