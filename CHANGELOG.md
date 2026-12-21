@@ -101,6 +101,7 @@
 
 | Issue | Comment |
 | - | - |
+| [#1131](https://github.com/wazuh/wazuh-virtual-machines/issues/1131) | Remove the indexer node data the OVA and AMI builds leave in the image, so each VM and instance creates its own cluster UUID and node ID on first boot, and the CTI registration of one deployment no longer blocks every other |
 | [#1122](https://github.com/wazuh/wazuh-virtual-machines/issues/1122) | Fill the free space of the OVA disk with zeros before the export, so the OVA does not carry the data the build deletes, and remove the IoC data that the indexer's Engine stores during the build in the OVA and AMI. The indexer cleanup of both builds also retries the requests the indexer refuses with HTTP 429 |
 | [#1120](https://github.com/wazuh/wazuh-virtual-machines/issues/1120) | Stop the AMI customizer and the OVA starter from ending in a start timeout on the first boot: their cleanup no longer runs `daemon-reload` after removing their own unit files, the AMI unit files are installed with mode `0644` and the systemd directory SELinux context, and the OVA starter script moves to `/usr/libexec` so SELinux no longer confines it to `init_t` |
 | [#1118](https://github.com/wazuh/wazuh-virtual-machines/issues/1118) | Wait for the first content sync of the indexer before cleaning it in the OVA and AMI builds, also delete the detection, alerting, job lock and ISM history indices it leaves, and fail the build if any of them is left |
