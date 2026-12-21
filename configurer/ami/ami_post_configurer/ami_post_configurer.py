@@ -6,7 +6,11 @@ import paramiko
 
 from configurer.ami.ami_post_configurer.create_service_directory import create_directory_structure, generate_yaml
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import (
+    clean_build_engine_iocs_command,
+    clean_build_indexer_node_command,
+    clean_build_indices_command,
+)
 from generic import exec_command, exec_command_with_status, modify_file, remote_connection
 from models import Inventory
 from utils import Logger, RemoteDirectories
@@ -275,7 +279,7 @@ class AmiPostConfigurer:
         """
         Stop and disable the Wazuh indexer service. Before stopping, it deletes the indices created at build time,
         runs the security init script, and checks the indices again. After stopping, it removes the IoC data of
-        the indexer's Engine.
+        the indexer's Engine and the indexer's node data, with its cluster UUID and node ID.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -290,6 +294,7 @@ class AmiPostConfigurer:
         self.clean_build_indices(client=client, wait_for_sync=False)
         self.stop_service("wazuh-indexer", client=client)
         self.clean_build_engine_iocs(client=client)
+        self.clean_build_indexer_node(client=client)
         self.disable_service("wazuh-indexer", client=client)
 
     def clean_build_engine_iocs(self, client: paramiko.SSHClient) -> None:
@@ -314,6 +319,28 @@ class AmiPostConfigurer:
             )
 
         logger.info_success("IoC data of the indexer's Engine removed")
+
+    def clean_build_indexer_node(self, client: paramiko.SSHClient) -> None:
+        """
+        Remove the node data the indexer wrote at build time, with the indexer stopped, so each instance's
+        indexer creates its own cluster UUID and node ID on first boot.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If the indexer is still running or the directory cannot be removed.
+        """
+
+        logger.debug("Removing the node data of the indexer")
+
+        output, error_output, returncode = exec_command_with_status(
+            command=clean_build_indexer_node_command(), client=client
+        )
+        if returncode != 0:
+            raise RuntimeError(f"Error removing the node data of the indexer: {error_output.strip() or output.strip()}")
+
+        logger.info_success("Node data of the indexer removed")
 
     def purge_build_credentials(self, client: paramiko.SSHClient) -> None:
         """
