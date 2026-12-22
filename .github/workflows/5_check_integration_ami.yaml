@@ -20,7 +20,7 @@ on:
         description: 'Wazuh Automation branch/tag to use'
         required: false
         type: string
-        default: '5.0.1'
+        default: '5.1.0'
   pull_request:
     types: [labeled]
 

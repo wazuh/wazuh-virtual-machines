@@ -62,7 +62,7 @@ flowchart TD
 | `pr_number` | Yes | — | PR number to test |
 | `pr_head_ref` | No | — | PR branch name; fetched from GitHub API if not provided |
 | `pr_head_sha` | No | — | PR commit SHA; fetched from GitHub API if not provided |
-| `wazuh_automation_reference` | No | `5.0.1` | Branch or tag of `wazuh-automation` to use |
+| `wazuh_automation_reference` | No | `5.1.0` | Branch or tag of `wazuh-automation` to use |
 
 ### pull_request (label) parameters
 
