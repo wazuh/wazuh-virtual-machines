@@ -6,7 +6,11 @@ import paramiko
 
 from configurer.ami.ami_post_configurer.create_service_directory import create_directory_structure, generate_yaml
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import (
+    clean_build_engine_iocs_command,
+    clean_build_indexer_node_command,
+    clean_build_indices_command,
+)
 from generic import exec_command, exec_command_with_status, modify_file, remote_connection
 from models import Inventory
 from utils import Logger, RemoteDirectories
@@ -57,6 +61,7 @@ class AmiPostConfigurer:
             - Enable journal log storage.
             - Remove generated logs, command history, and authorized keys.
             - Clean up the Wazuh configuration directory.
+            - Empty the machine-id, so each instance generates its own on first boot.
 
         Args:
             client (paramiko.SSHClient | None): The SSH client used to connect to
@@ -88,6 +93,7 @@ class AmiPostConfigurer:
         self.clean_history(client=client)
         self.clean_authorized_keys(client=client)
         self.clean_wazuh_configure_directory(client=client)
+        self.clean_machine_id(client=client)
 
         logger.info_success("AMI post configuration completed successfully")
 
@@ -275,7 +281,7 @@ class AmiPostConfigurer:
         """
         Stop and disable the Wazuh indexer service. Before stopping, it deletes the indices created at build time,
         runs the security init script, and checks the indices again. After stopping, it removes the IoC data of
-        the indexer's Engine.
+        the indexer's Engine and the indexer's node data, with its cluster UUID and node ID.
 
         Args:
             client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
@@ -290,6 +296,7 @@ class AmiPostConfigurer:
         self.clean_build_indices(client=client, wait_for_sync=False)
         self.stop_service("wazuh-indexer", client=client)
         self.clean_build_engine_iocs(client=client)
+        self.clean_build_indexer_node(client=client)
         self.disable_service("wazuh-indexer", client=client)
 
     def clean_build_engine_iocs(self, client: paramiko.SSHClient) -> None:
@@ -314,6 +321,28 @@ class AmiPostConfigurer:
             )
 
         logger.info_success("IoC data of the indexer's Engine removed")
+
+    def clean_build_indexer_node(self, client: paramiko.SSHClient) -> None:
+        """
+        Remove the node data the indexer wrote at build time, with the indexer stopped, so each instance's
+        indexer creates its own cluster UUID and node ID on first boot.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If the indexer is still running or the directory cannot be removed.
+        """
+
+        logger.debug("Removing the node data of the indexer")
+
+        output, error_output, returncode = exec_command_with_status(
+            command=clean_build_indexer_node_command(), client=client
+        )
+        if returncode != 0:
+            raise RuntimeError(f"Error removing the node data of the indexer: {error_output.strip() or output.strip()}")
+
+        logger.info_success("Node data of the indexer removed")
 
     def purge_build_credentials(self, client: paramiko.SSHClient) -> None:
         """
@@ -629,3 +658,34 @@ class AmiPostConfigurer:
             )
 
         logger.info_success("Wazuh configure directory cleaned up successfully")
+
+    def clean_machine_id(self, client: paramiko.SSHClient) -> None:
+        """
+        Empty /etc/machine-id, so each instance launched from the AMI generates its own on first boot.
+
+        It is the last step: the workflow stops the instance and creates the image without a reboot in between, so
+        nothing writes the file again before the first boot of each instance.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If the machine-id cannot be emptied.
+        """
+
+        logger.debug("Emptying the machine-id")
+
+        # Emptied, not removed, as generalize_image() does in the OVA: an empty machine-id makes systemd generate and
+        # commit a new one on first boot, while a missing (or "uninitialized", what `cloud-init clean --machine-id`
+        # leaves) one triggers the first-boot semantics, `systemctl preset-all` included, which would enable the
+        # services left disabled on purpose for wazuh-ami-customizer.
+        command = """
+            sudo truncate -s 0 /etc/machine-id
+            [ -L /var/lib/dbus/machine-id ] || sudo rm -f /var/lib/dbus/machine-id
+            test ! -s /etc/machine-id
+        """
+        output, error_output, returncode = exec_command_with_status(command=command, client=client)
+        if returncode != 0:
+            raise RuntimeError(f"Error emptying the machine-id: {error_output.strip() or output.strip()}")
+
+        logger.info_success("Machine-id emptied")

@@ -8,6 +8,7 @@ from configurer.core.utils.indexer_cleanup import (
     BUILD_ENGINE_IOC_PATHS,
     CLEAN_BUILD_INDICES_SCRIPT,
     clean_build_engine_iocs_command,
+    clean_build_indexer_node_command,
     clean_build_indices_command,
 )
 
@@ -228,3 +229,57 @@ def test_clean_build_engine_iocs_command_fails_while_the_indexer_runs(engine_dat
     assert "wazuh-indexer is running" in result.stderr
     for rel in BUILD_ENGINE_IOC_PATHS:
         assert (data / rel).exists()
+
+
+@pytest.fixture
+def indexer_node(tmp_path):
+    nodes = tmp_path / "var/lib/wazuh-indexer/nodes"
+    for rel in ("0/_state/_ce.fdt", "0/_state/node-0.st", "0/indices/abc/0/index/segments_1", "0/node.lock"):
+        (nodes / rel).parent.mkdir(parents=True, exist_ok=True)
+        (nodes / rel).write_text("x")
+    # Written by the first boot's security init, next to the node data: kept.
+    marker = nodes.parent / ".initialized"
+    marker.write_text("")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "systemctl").write_text('#!/bin/bash\n[ "${FAKE_INDEXER}" = active ]\n')
+    (bin_dir / "sudo").write_text('#!/bin/bash\nexec "$@"\n')
+    for name in ("systemctl", "sudo"):
+        (bin_dir / name).chmod(0o755)
+
+    def run(indexer="inactive"):
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_INDEXER": indexer}
+        return subprocess.run(
+            ["bash"], input=clean_build_indexer_node_command(nodes_dir=nodes), env=env, capture_output=True, text=True
+        )
+
+    return nodes, marker, run
+
+
+def test_clean_build_indexer_node_command_removes_the_node_data(indexer_node):
+    nodes, marker, run = indexer_node
+
+    result = run()
+
+    # The cluster UUID and the node ID live in nodes/: each VM creates its own on first boot.
+    assert result.returncode == 0, result.stderr
+    assert not nodes.exists()
+    assert marker.exists()
+
+
+def test_clean_build_indexer_node_command_runs_again_without_errors(indexer_node):
+    _, _, run = indexer_node
+
+    assert run().returncode == 0
+    assert run().returncode == 0
+
+
+def test_clean_build_indexer_node_command_fails_while_the_indexer_runs(indexer_node):
+    nodes, _, run = indexer_node
+
+    result = run(indexer="active")
+
+    assert result.returncode == 1
+    assert "wazuh-indexer is running" in result.stderr
+    assert (nodes / "0/_state/node-0.st").exists()

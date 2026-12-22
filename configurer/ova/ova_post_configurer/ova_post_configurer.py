@@ -7,7 +7,11 @@ import time
 from pathlib import Path
 
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import (
+    clean_build_engine_iocs_command,
+    clean_build_indexer_node_command,
+    clean_build_indices_command,
+)
 from configurer.utils import run_command
 from generic.helpers import add_content_to_file, modify_file
 from utils import Logger, RemoteDirectories
@@ -522,6 +526,22 @@ def clean_build_engine_iocs() -> None:
     logger.info_success("IoC data of the indexer's Engine removed.")
 
 
+def clean_build_indexer_node() -> None:
+    """
+    Removes the node data the indexer wrote at build time, with the indexer stopped, so each VM's
+    indexer creates its own cluster UUID and node ID on first boot.
+
+    Raises:
+        RuntimeError: If the indexer is still running or the directory cannot be removed.
+    """
+    logger.debug("Removing the node data of the indexer.")
+    result = run_command(clean_build_indexer_node_command(), output=True)
+    stdout, stderr, returncode = result[0][0], result[1][0], result[2][0]
+    if returncode != 0:
+        raise RuntimeError(f"Error removing the node data of the indexer: {stderr or stdout}")
+    logger.info_success("Node data of the indexer removed.")
+
+
 def zero_fill_free_space(fill_file: Path = ZERO_FILL_FILE, report_seconds: float = ZERO_FILL_REPORT_SECONDS) -> None:
     """
     Fills the free space of the root file system with zeros, then removes them.
@@ -632,7 +652,8 @@ def main() -> None:
     2. Stops the Wazuh Manager service.
     3. Deletes the indices created at build time, once the first content sync ended (`clean_build_indices`).
     4. Re-runs the security-init, then checks the indices again.
-    5. Stops and disable Wazuh services, then removes the IoC data of the indexer's Engine (`clean_build_engine_iocs`).
+    5. Stops and disable Wazuh services, then removes the IoC data of the indexer's Engine (`clean_build_engine_iocs`)
+       and the indexer's node data, with its cluster UUID and node ID (`clean_build_indexer_node`).
     6. Removes the credentials, certificates and CA resolved at build time (`purge_build_credentials`).
     7. Cleans up the system by calling `steps_clean`.
     8. Applies post-configuration changes, including:
@@ -675,6 +696,7 @@ def main() -> None:
     run_command(commands)
 
     clean_build_engine_iocs()
+    clean_build_indexer_node()
 
     purge_build_credentials()
 
