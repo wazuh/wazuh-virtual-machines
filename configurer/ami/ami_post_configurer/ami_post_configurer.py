@@ -61,6 +61,7 @@ class AmiPostConfigurer:
             - Enable journal log storage.
             - Remove generated logs, command history, and authorized keys.
             - Clean up the Wazuh configuration directory.
+            - Empty the machine-id, so each instance generates its own on first boot.
 
         Args:
             client (paramiko.SSHClient | None): The SSH client used to connect to
@@ -92,6 +93,7 @@ class AmiPostConfigurer:
         self.clean_history(client=client)
         self.clean_authorized_keys(client=client)
         self.clean_wazuh_configure_directory(client=client)
+        self.clean_machine_id(client=client)
 
         logger.info_success("AMI post configuration completed successfully")
 
@@ -656,3 +658,34 @@ class AmiPostConfigurer:
             )
 
         logger.info_success("Wazuh configure directory cleaned up successfully")
+
+    def clean_machine_id(self, client: paramiko.SSHClient) -> None:
+        """
+        Empty /etc/machine-id, so each instance launched from the AMI generates its own on first boot.
+
+        It is the last step: the workflow stops the instance and creates the image without a reboot in between, so
+        nothing writes the file again before the first boot of each instance.
+
+        Args:
+            client (paramiko.SSHClient): An active SSH client used to execute commands on the remote machine.
+
+        Raises:
+            RuntimeError: If the machine-id cannot be emptied.
+        """
+
+        logger.debug("Emptying the machine-id")
+
+        # Emptied, not removed, as generalize_image() does in the OVA: an empty machine-id makes systemd generate and
+        # commit a new one on first boot, while a missing (or "uninitialized", what `cloud-init clean --machine-id`
+        # leaves) one triggers the first-boot semantics, `systemctl preset-all` included, which would enable the
+        # services left disabled on purpose for wazuh-ami-customizer.
+        command = """
+            sudo truncate -s 0 /etc/machine-id
+            [ -L /var/lib/dbus/machine-id ] || sudo rm -f /var/lib/dbus/machine-id
+            test ! -s /etc/machine-id
+        """
+        output, error_output, returncode = exec_command_with_status(command=command, client=client)
+        if returncode != 0:
+            raise RuntimeError(f"Error emptying the machine-id: {error_output.strip() or output.strip()}")
+
+        logger.info_success("Machine-id emptied")
