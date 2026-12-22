@@ -8,6 +8,7 @@ The **AMI Post-configurer** is responsible for preparing the AMI to be exported 
 - Removing the credentials, certificates and CA resolved at build time, so no two instances share them.
 - Clearing all log files that may have been generated during the configuration.
 - Removing the base directory created in the provisioner step that contains the component packages.
+- Emptying `/etc/machine-id` as the last step, so each instance generates its own on first boot. It is emptied and not removed: a missing or `uninitialized` file would trigger the systemd first-boot semantics, `systemctl preset-all` included.
 
 These steps ensure that when a user launches an instance from the base AMI image, they will find a clean Wazuh environment.
 
