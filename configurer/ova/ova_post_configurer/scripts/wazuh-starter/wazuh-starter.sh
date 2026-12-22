@@ -271,7 +271,7 @@ function reset_agent_identity() {
   # manager API is up, so a run that fails earlier (certificates, indexer, manager) leaves the ID on
   # disk for the next one. The agent is never started before this point.
   #
-  # Goes through the Server API because in 5.0.0 the manager ships no local CLI that removes agents
+  # Goes through the Server API because in 5.1.0 the manager ships no local CLI that removes agents
   # (manage_agents is only installed with the agent). older_than=0s because the default (7d) skips an
   # agent registered minutes ago; purge drops its key instead of keeping it as removed.
   #
