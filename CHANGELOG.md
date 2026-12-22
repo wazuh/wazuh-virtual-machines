@@ -1,4 +1,4 @@
-## [v5.0.1]
+## [v5.0.4]
 
 ### Added
 
@@ -20,7 +20,7 @@
 
 | Issue | Comment |
 | - | - |
-| [#903](https://github.com/wazuh/wazuh-virtual-machines/issues/903) | Stage AMI naming collides across runs |
+| [#917](https://github.com/wazuh/wazuh-virtual-machines/pull/917) | Fail the AMI builder early when the AMI name is already in use |
 
 ## Prior versions
 
