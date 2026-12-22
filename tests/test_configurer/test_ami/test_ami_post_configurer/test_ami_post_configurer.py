@@ -37,6 +37,7 @@ def main_methods() -> list[str]:
         "clean_history",
         "clean_authorized_keys",
         "clean_wazuh_configure_directory",
+        "clean_machine_id",
     ]
 
 
@@ -70,10 +71,16 @@ def mock_post_configurer_methods(main_methods):
 def test_post_customize(
     mock_ami_post_configurer, mock_post_configurer_methods, main_methods, mock_paramiko, mock_logger
 ):
+    manager = MagicMock()
+    for method in main_methods:
+        manager.attach_mock(mock_post_configurer_methods[method], method)
+
     mock_ami_post_configurer.post_customize()
 
     for method in main_methods:
         mock_post_configurer_methods[method].assert_called_once_with(client=mock_paramiko.return_value)
+    # The machine-id must be emptied last: nothing may write it again before the image is created.
+    assert manager.mock_calls[-1] == call.clean_machine_id(client=mock_paramiko.return_value)
 
     mock_logger.debug_title.assert_called_once_with("AMI post configuration")
     mock_logger.info_success.assert_any_call("AMI post configuration completed successfully")
@@ -289,6 +296,26 @@ def test_clean_build_indexer_node_fail(mock_exec_with_status, mock_ami_post_conf
 
     with pytest.raises(RuntimeError, match="wazuh-indexer is running"):
         mock_ami_post_configurer.clean_build_indexer_node(mock_paramiko.return_value)
+
+
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_machine_id(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("", "", 0)
+
+    mock_ami_post_configurer.clean_machine_id(mock_paramiko.return_value)
+
+    command = mock_exec_with_status.call_args.kwargs["command"]
+    assert "truncate -s 0 /etc/machine-id" in command
+    assert "rm -f /etc/machine-id" not in command
+    mock_logger.info_success.assert_any_call("Machine-id emptied")
+
+
+@patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
+def test_clean_machine_id_fail(mock_exec_with_status, mock_ami_post_configurer, mock_paramiko, mock_logger):
+    mock_exec_with_status.return_value = ("", "truncate: Permission denied", 1)
+
+    with pytest.raises(RuntimeError, match="Permission denied"):
+        mock_ami_post_configurer.clean_machine_id(mock_paramiko.return_value)
 
 
 @patch("configurer.ami.ami_post_configurer.ami_post_configurer.exec_command_with_status")
