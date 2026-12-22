@@ -200,12 +200,12 @@ def get_ova_version(wazuh_version: str, environment: EnvironmentType) -> str:
     Get the version that names the OVA build in its OVF metadata (appliance name and Product).
 
     Args:
-        wazuh_version (str): The Wazuh version (e.g. ``"5.0.0"``).
+        wazuh_version (str): The Wazuh version (e.g. ``"5.0.4"``).
         environment (EnvironmentType): The environment the Wazuh packages were fetched from.
 
     Returns:
         str: ``wazuh_version`` for a release build, ``wazuh_version`` followed by the stage
-            (e.g. ``"5.0.0-rc1"``) for a pre-release build and by ``-dev`` for a development build.
+            (e.g. ``"5.0.4-rc1"``) for a pre-release build and by ``-dev`` for a development build.
     """
     if environment == EnvironmentType.RELEASE:
         return wazuh_version

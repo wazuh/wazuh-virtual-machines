@@ -295,15 +295,15 @@ def test_messages_script_shows_version_in_both_banners(tmp_path):
         .replace("sudo tee -a /etc/profile", f"tee -a {tmp_path / 'profile'}")
     )
 
-    subprocess.run(["bash", str(script), "no", "5.0.0", "wazuh-user"], capture_output=True, check=True)
+    subprocess.run(["bash", str(script), "no", "5.0.4", "wazuh-user"], capture_output=True, check=True)
 
     issue = (tmp_path / "issue").read_text()
     motd = (tmp_path / "motd.d" / "40-wazuh-banner").read_text()
-    assert "Welcome to the Wazuh OVA version 5.0.0\n" in issue
-    assert "Wazuh - 5.0.0" not in issue
+    assert "Welcome to the Wazuh OVA version 5.0.4\n" in issue
+    assert "Wazuh - 5.0.4" not in issue
     # agetty replaces \4{eth0} with the VM's address, so the shell must leave the backslash in place
     assert "Wazuh dashboard: https://\\4{eth0}   User: admin\n" in issue
-    assert "    Welcome to the Wazuh OVA version 5.0.0\n" in motd
+    assert "    Welcome to the Wazuh OVA version 5.0.4\n" in motd
 
 
 def test_steps_clean(mock_run_command):
