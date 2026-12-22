@@ -7,7 +7,11 @@ from unittest.mock import MagicMock, call, mock_open, patch
 import pytest
 
 from configurer.core.utils import purge_build_credentials_command
-from configurer.core.utils.indexer_cleanup import clean_build_engine_iocs_command, clean_build_indices_command
+from configurer.core.utils.indexer_cleanup import (
+    clean_build_engine_iocs_command,
+    clean_build_indexer_node_command,
+    clean_build_indices_command,
+)
 from configurer.ova.ova_post_configurer.ova_post_configurer import (
     SCRIPTS_PATH,
     STATIC_PATH,
@@ -15,6 +19,7 @@ from configurer.ova.ova_post_configurer.ova_post_configurer import (
     WAZUH_STARTER_PATH,
     add_wazuh_starter_service,
     clean_build_engine_iocs,
+    clean_build_indexer_node,
     clean_build_indices,
     clean_generated_logs,
     config_grub,
@@ -622,6 +627,7 @@ def test_purge_build_credentials_fail(mock_run_command):
         purge_build_credentials()
 
 
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.clean_build_indexer_node")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.clean_build_engine_iocs")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.zero_fill_free_space")
 @patch("configurer.ova.ova_post_configurer.ova_post_configurer.generalize_image")
@@ -643,10 +649,12 @@ def test_main(
     mock_generalize_image,
     mock_zero_fill_free_space,
     mock_clean_build_engine_iocs,
+    mock_clean_build_indexer_node,
     mock_run_command,
 ):
     manager = MagicMock()
     manager.attach_mock(mock_clean_build_engine_iocs, "clean_build_engine_iocs")
+    manager.attach_mock(mock_clean_build_indexer_node, "clean_build_indexer_node")
     manager.attach_mock(mock_purge_build_credentials, "purge_build_credentials")
     manager.attach_mock(mock_zero_fill_free_space, "zero_fill_free_space")
     manager.attach_mock(mock_post_conf_clean, "post_conf_clean")
@@ -671,9 +679,14 @@ def test_main(
     ]
     assert indexer_steps[3][0] == "run_command"
 
-    # The Engine runs inside the indexer, so its IoC data is removed once the indexer is stopped.
+    # The Engine runs inside the indexer, so its IoC data is removed once the indexer is stopped, and so is
+    # the node data with the cluster UUID and the node ID.
     stop = manager.mock_calls.index(indexer_steps[3])
-    assert manager.mock_calls[stop + 1 : stop + 3] == [call.clean_build_engine_iocs(), call.purge_build_credentials()]
+    assert manager.mock_calls[stop + 1 : stop + 4] == [
+        call.clean_build_engine_iocs(),
+        call.clean_build_indexer_node(),
+        call.purge_build_credentials(),
+    ]
 
     # The zeros go after every other cleanup, and generalize_image expires the build's login, so nothing runs after it.
     assert manager.mock_calls[-3:] == [call.post_conf_clean(), call.zero_fill_free_space(), call.generalize_image()]
@@ -758,6 +771,23 @@ def test_clean_build_engine_iocs_fail(mock_run_command):
 
     with pytest.raises(RuntimeError, match="wazuh-indexer is running"):
         clean_build_engine_iocs()
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.run_command")
+def test_clean_build_indexer_node(mock_run_command):
+    mock_run_command.return_value = ([""], [""], [0])
+
+    clean_build_indexer_node()
+
+    mock_run_command.assert_called_once_with(clean_build_indexer_node_command(), output=True)
+
+
+@patch("configurer.ova.ova_post_configurer.ova_post_configurer.run_command")
+def test_clean_build_indexer_node_fail(mock_run_command):
+    mock_run_command.return_value = ([""], ["ERROR: wazuh-indexer is running"], [1])
+
+    with pytest.raises(RuntimeError, match="wazuh-indexer is running"):
+        clean_build_indexer_node()
 
 
 def _write_until_full(blocks_before_full, error=errno.ENOSPC):
