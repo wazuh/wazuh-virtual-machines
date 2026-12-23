@@ -13,7 +13,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- None
+- Delete the root volume of the OVA build instance when the instance is terminated ([#PR](https://github.com/wazuh/wazuh-virtual-machines/pull/PR))
 
 ### Deleted
 
