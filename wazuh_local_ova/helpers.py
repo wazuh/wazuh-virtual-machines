@@ -59,7 +59,7 @@ def get_wazuh_stage(version_file: Path) -> str:
         version_file (Path): The path to the version file.
 
     Returns:
-        str: The Wazuh stage (e.g. ``"alpha0"``).
+        str: The Wazuh stage (e.g. ``"rc1"``).
     """
     with open(version_file) as file:
         version = file.read()
