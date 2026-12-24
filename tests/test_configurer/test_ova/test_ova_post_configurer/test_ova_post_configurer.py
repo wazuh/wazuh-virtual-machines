@@ -264,7 +264,7 @@ def test_steps_system_config(
     mock_grow_root_filesystem,
     mock_run_command,
 ):
-    mock_json_load.return_value = {"version": "5.0.1", "stage": "alpha0"}
+    mock_json_load.return_value = {"version": "5.0.1", "stage": "rc1"}
 
     steps_system_config()
 
