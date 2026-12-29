@@ -10,10 +10,10 @@ from wazuh_local_ova.enums import EnvironmentType
     "environment, expected_ova_version",
     [
         (EnvironmentType.RELEASE, "5.0.1"),
-        (EnvironmentType.PRE_RELEASE, "5.0.1-rc1"),
+        (EnvironmentType.PRE_RELEASE, "5.0.1-rc2"),
         (EnvironmentType.DEV, "5.0.1-dev"),
     ],
 )
-@patch("wazuh_local_ova.build_ova.get_wazuh_stage", return_value="rc1")
+@patch("wazuh_local_ova.build_ova.get_wazuh_stage", return_value="rc2")
 def test_get_ova_version(mock_get_wazuh_stage, environment, expected_ova_version):
     assert get_ova_version(wazuh_version="5.0.1", environment=environment) == expected_ova_version

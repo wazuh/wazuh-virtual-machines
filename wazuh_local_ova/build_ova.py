@@ -205,7 +205,7 @@ def get_ova_version(wazuh_version: str, environment: EnvironmentType) -> str:
 
     Returns:
         str: ``wazuh_version`` for a release build, ``wazuh_version`` followed by the stage
-            (e.g. ``"5.0.1-rc1"``) for a pre-release build and by ``-dev`` for a development build.
+            (e.g. ``"5.0.1-rc2"``) for a pre-release build and by ``-dev`` for a development build.
     """
     if environment == EnvironmentType.RELEASE:
         return wazuh_version
