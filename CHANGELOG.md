@@ -17,7 +17,7 @@ All notable changes to this project will be documented in this file.
 
 ### Deleted
 
-- None
+- Remove the unused Ansible Galaxy collection install from the 4.x OVA builder ([#1162](https://github.com/wazuh/wazuh-virtual-machines/issues/1162))
 
 ## [4.14.12]
 

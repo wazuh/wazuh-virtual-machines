@@ -106,7 +106,6 @@ jobs:
           sudo apt install -y jq sshpass
           python3 -m pip install ansible-core==2.16
           pip install pyyaml
-          ansible-galaxy collection install community.general
 
       - name: Checkout wazuh/wazuh-virtual-machines repository
         uses: actions/checkout@v6
