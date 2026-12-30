@@ -22,6 +22,7 @@ Login credentials:
   Password: wazuh (you must change it on the first login)
 
 Wazuh dashboard: https://\4{eth0}   User: admin
+If the URL shows no address, check the network adapter of the VM and its DHCP server.
 The passwords generated for this VM are stored in
 /etc/wazuh-indexer/export/credentials.env (dashboard and indexer users) and
 /etc/wazuh-manager/export/credentials.env (Server API users).

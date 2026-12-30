@@ -7,7 +7,7 @@ The main objective of this module is to configure the final machine so that the 
 
 Once the **Provisioner and Core Configurer** have been executed, the Wazuh components are installed in the VM deployed with the **OVA Pre Configurer**. Subsequently, the **OVA Post Configurer** performs the following configurations on the VM:
 
-1. **GRUB bootloader** is configured to display an image with the **Wazuh logo** when loading the VM.  
+1. **GRUB bootloader** is configured to display an image with the **Wazuh logo** when loading the VM. The boot is silent (`loglevel=1`), but a kernel panic is still printed on the console.  
 2. **FIPS** (Federal Information Processing Standards) is enabled on the VM.  
 3. **JVM** heap size is updated to a quarter of the total RAM. The `updateIndexerHeap.service` runs only on the first boot of the deployed VM, before the Wazuh indexer starts, so the heap is sized against the RAM of the final host; it then disables itself, so a heap changed later in `/etc/wazuh-indexer/jvm.options` is kept across reboots.
 4. Added `wazuh-starter` service which is responsible for raising each Wazuh component correctly.  
@@ -15,7 +15,7 @@ Once the **Provisioner and Core Configurer** have been executed, the Wazuh compo
 6. Changed the VM hostname to `wazuh`.  
 7. Disable the SSH connection to the `root` user.  
 8. Enable SSH connection via password.  
-9. Execute the `messages.sh` script which adds welcome messages, with the Wazuh version from `VERSION.json`, both at machine startup and login. The startup message also shows the dashboard URL with the current address of `eth0`, through the agetty escape `\4{eth0}`.  
+9. Execute the `messages.sh` script which adds welcome messages, with the Wazuh version from `VERSION.json`, both at machine startup and login. The startup message also shows the dashboard URL with the current address of `eth0`, through the agetty escape `\4{eth0}`, and what to check when no address is shown.  
 10. Afterwards the `wazuh-manager` and `wazuh-agent` are stopped and the indexer data the build created is deleted (`clean-build-indices.sh`, see below).  
 11. The `security-init.sh` is executed, and the indices are checked again: the build fails if any of them is back.  
 12. Stop `wazuh-indexer` and `wazuh-dashboard` services and disable every Wazuh service (`wazuh-starter` starts them in order on first boot). Then the IoC data of the indexer's Engine is removed (see below).  
@@ -85,7 +85,11 @@ The script fails the build if anything resolved at build time is left: the index
 4. The manager starts: its `--prestart` imports the indexer's CA and password.
 5. The dashboard starts: its `--prestart` imports the indexer's and the manager's CAs and passwords.
 
-If a service does not start, its `--prestart` lines (`MISSING`, `INVALID`, `UNSAFE`) are logged from the unit journal before the starter aborts. Every readiness check reads its password from the owner's `export/credentials.env` and hands it to curl through its standard input, never on a command line.
+If a service does not start, its `--prestart` lines (`MISSING`, `INVALID`, `UNSAFE`) are logged from the unit journal before the starter aborts. When the start timed out, the error line says so and gives the limit.
+
+On this boot the indexer, the manager and the agent have 900 seconds to start instead of the 180 to 210 of their packages, because a slow disk can exceed them. The starter sets it with drop-ins under `/run/systemd/system/`, which are gone on the next boot.
+
+Every readiness check reads its password from the owner's `export/credentials.env` and hands it to curl through its standard input, never on a command line.
 
 **Where the user finds the password.** The dashboard user is `admin`, with the password in `WAZUH_INDEXER_ADMIN_PASSWORD` of `/etc/wazuh-indexer/export/credentials.env` (`sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials.env | cut -d= -f2-`). The Server API passwords are in `/etc/wazuh-manager/export/credentials.env`. The login banner names both files. They stay in place: they are part of each package's state, and its peers read them.
 

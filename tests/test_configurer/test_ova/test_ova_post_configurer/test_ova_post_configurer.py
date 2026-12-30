@@ -308,7 +308,13 @@ def test_messages_script_shows_version_in_both_banners(tmp_path):
     assert "Wazuh - 5.0.4" not in issue
     # agetty replaces \4{eth0} with the VM's address, so the shell must leave the backslash in place
     assert "Wazuh dashboard: https://\\4{eth0}   User: admin\n" in issue
+    assert "If the URL shows no address, check the network adapter" in issue
     assert "    Welcome to the Wazuh OVA version 5.0.4\n" in motd
+
+
+def test_grub_prints_a_kernel_panic():
+    # The kernel does not print its own panic with loglevel=0
+    assert " loglevel=1 " in (Path(STATIC_PATH) / "grub" / "grub").read_text()
 
 
 def test_steps_clean(mock_run_command):

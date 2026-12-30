@@ -35,6 +35,8 @@ It also excludes the `kernel-devel` and `kernel-headers` from updating once the 
 
 This submodule uses the `generate_base_box.py` and `setup.py` scripts to generate a Vagrant `.box` file with the latest version of Amazon Linux 2023. It also performs some configurations to make the Vagrant box accessible.
 
+The VirtualBox Guest Additions are installed in the box, and they start only when the VM runs on VirtualBox.
+
 ## Deployment of the VM
 
 This submodule makes use of the Vagrant box created in the previous step and adds it to the list of boxes to use. It then deploys a VM making use of the existing `Vagrantfile` in the repository.

@@ -123,6 +123,13 @@ def install_guest_additions() -> None:
             "ln -sf /usr/lib/systemd/system/vboxadd.service /etc/systemd/system/multi-user.target.wants/vboxadd.service",
             "ln -sf /usr/lib/systemd/system/vboxadd-service.service /etc/systemd/system/multi-user.target.wants/vboxadd-service.service",
         ]
+        # The OVA also runs on other platforms, where the Guest Additions only log errors
+        for unit in ("vboxadd.service", "vboxadd-service.service"):
+            drop_in = f"/etc/systemd/system/{unit}.d"
+            commands += [
+                f"mkdir -p {drop_in}",
+                f"printf '[Unit]\\nConditionVirtualization=oracle\\n' > {drop_in}/virtualbox-only.conf",
+            ]
         run_command(commands)
 
     rc_local_path = "/etc/rc.d/rc.local"
@@ -131,7 +138,7 @@ def install_guest_additions() -> None:
 
     rc_local_block = (
         "# VirtualBox Guest Additions - ensure modules are loaded\n"
-        "if [ -f /etc/init.d/vboxadd ]; then\n"
+        'if [ -f /etc/init.d/vboxadd ] && [ "$(systemd-detect-virt)" = oracle ]; then\n'
         "    /etc/init.d/vboxadd start || true\n"
         "fi\n"
     )

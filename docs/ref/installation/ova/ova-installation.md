@@ -15,7 +15,7 @@ curl -sO https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/vm/wazuh-5.
 
 ## Import and access the virtual machine
 
-1. Import the OVA to the virtualization platform.
+1. Import the OVA to the virtualization platform. On VMware, it needs Workstation 14 or ESXi 6.5, or later.
 2. If you're using VirtualBox, set the **VMSVGA** graphic controller. Setting another graphic controller freezes the VM window.
    1. Select the imported VM.
    2. Click Settings > Display
@@ -55,7 +55,7 @@ sudo grep '^WAZUH_INDEXER_ADMIN_PASSWORD=' /etc/wazuh-indexer/export/credentials
 
 Keep both files: each one is part of its package's state, and the other packages read it. The console login banner names both. See [OVA security](../../security/ova/ova-security.md#wazuh-credentials) for the rest of the accounts.
 
-The console login screen shows the dashboard URL with the VM's current address, for example `Wazuh dashboard: https://192.168.56.101`. The address appears when the VM gets it from DHCP, so the URL is empty until then. With a NAT network the address is internal to the virtualization platform: forward port 443 to the VM to open the dashboard from the host. With more than one network adapter, the URL shows the address of `eth0`, which is not always the first adapter of the platform.
+The console login screen shows the dashboard URL with the VM's current address, for example `Wazuh dashboard: https://192.168.56.101`. The address appears when the VM gets it from DHCP, so the URL is empty until then. If it stays empty, check the network adapter of the VM and its DHCP server. With a NAT network the address is internal to the virtualization platform: forward port 443 to the VM to open the dashboard from the host. With more than one network adapter, the URL shows the address of `eth0`, which is not always the first adapter of the platform.
 
 You can also find `<wazuh_manager_ip>` by typing the following command in the VM:
 

@@ -272,6 +272,10 @@ def test_install_guest_additions_vboxguest_check_passes_with_systemd_service(
             "mkdir -p /etc/systemd/system/multi-user.target.wants",
             "ln -sf /usr/lib/systemd/system/vboxadd.service /etc/systemd/system/multi-user.target.wants/vboxadd.service",
             "ln -sf /usr/lib/systemd/system/vboxadd-service.service /etc/systemd/system/multi-user.target.wants/vboxadd-service.service",
+            "mkdir -p /etc/systemd/system/vboxadd.service.d",
+            "printf '[Unit]\\nConditionVirtualization=oracle\\n' > /etc/systemd/system/vboxadd.service.d/virtualbox-only.conf",
+            "mkdir -p /etc/systemd/system/vboxadd-service.service.d",
+            "printf '[Unit]\\nConditionVirtualization=oracle\\n' > /etc/systemd/system/vboxadd-service.service.d/virtualbox-only.conf",
         ]
     )
 
@@ -309,9 +313,7 @@ def test_install_guest_additions_rc_local_exists_with_content(
 
     mock_run_command.assert_any_call("chmod +x /etc/rc.d/rc.local")
 
-    mock_open_file().write.assert_any_call(
-        "#!/bin/sh\n# VirtualBox Guest Additions - ensure modules are loaded\n"
-    )
+    mock_open_file().write.assert_any_call("#!/bin/sh\n# VirtualBox Guest Additions - ensure modules are loaded\n")
 
 
 @patch("os.path.isfile")
@@ -354,7 +356,7 @@ def test_install_guest_additions_with_rc_local_service(
 
     mock_open_file().write.assert_any_call(
         "#!/bin/sh\n# VirtualBox Guest Additions - ensure modules are loaded\n"
-        "if [ -f /etc/init.d/vboxadd ]; then\n"
+        'if [ -f /etc/init.d/vboxadd ] && [ "$(systemd-detect-virt)" = oracle ]; then\n'
         "    /etc/init.d/vboxadd start || true\n"
         "fi\n"
     )
@@ -402,6 +404,10 @@ def test_install_guest_additions_complete_systemd_scenario(
             "mkdir -p /etc/systemd/system/multi-user.target.wants",
             "ln -sf /usr/lib/systemd/system/vboxadd.service /etc/systemd/system/multi-user.target.wants/vboxadd.service",
             "ln -sf /usr/lib/systemd/system/vboxadd-service.service /etc/systemd/system/multi-user.target.wants/vboxadd-service.service",
+            "mkdir -p /etc/systemd/system/vboxadd.service.d",
+            "printf '[Unit]\\nConditionVirtualization=oracle\\n' > /etc/systemd/system/vboxadd.service.d/virtualbox-only.conf",
+            "mkdir -p /etc/systemd/system/vboxadd-service.service.d",
+            "printf '[Unit]\\nConditionVirtualization=oracle\\n' > /etc/systemd/system/vboxadd-service.service.d/virtualbox-only.conf",
         ]
     )
 
