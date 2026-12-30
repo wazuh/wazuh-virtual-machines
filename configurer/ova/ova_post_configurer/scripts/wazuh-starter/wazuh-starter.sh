@@ -73,6 +73,12 @@ wazuh_manager_api_key="WAZUH_MANAGER_WUI_PASSWORD"
 manager_max_retries=30
 manager_wait_time=5
 
+# Start limit of the units in slow_start_services on the first boot, in seconds. The packages give them
+# 180 to 210, which a slow disk can exceed. See extend_start_timeouts().
+service_start_timeout=900
+slow_start_services=(wazuh-indexer wazuh-manager wazuh-agent)
+systemd_runtime_dir="/run/systemd/system"
+
 # Publishes the manager's certs/root-ca.pem to the agents; see install_credentials().
 wazuh_manager_certs_bin="/var/wazuh-manager/bin/wazuh-manager-certs"
 
@@ -130,12 +136,28 @@ function logger(){
 # Configuration Functions
 ###########################################
 
+function extend_start_timeouts() {
+  # The drop-ins are in /run, so they are gone on the next boot and the packages' limits apply again.
+  # The reload is safe here: this unit's own file is still in place (see clean_configuration()).
+  local service
+  for service in "${slow_start_services[@]}"; do
+    mkdir -p "${systemd_runtime_dir}/${service}.service.d"
+    printf '[Service]\nTimeoutStartSec=%s\n' "${service_start_timeout}" \
+      > "${systemd_runtime_dir}/${service}.service.d/zz-first-boot.conf"
+  done
+  systemctl daemon-reload || logger -w "Could not extend the start limit of the services"
+}
+
 function starter_service() {
   logger "Starting $1 service"
   if ! systemctl start "$1"; then
+    local cause=""
+    if [ "$(systemctl show -p Result --value "$1")" = "timeout" ]; then
+      cause=" the start timed out (limit: $(systemctl show -p TimeoutStartUSec --value "$1"))"
+    fi
     # Each package's `resolve-credentials --prestart` (ExecStartPre) refuses the start with a
     # MISSING, INVALID or UNSAFE line; without them, log the last lines of the unit.
-    logger -e "$1 did not start:"
+    logger -e "$1 did not start:${cause}"
     journalctl -u "$1" -n 50 --no-pager -o cat | grep -E 'MISSING|INVALID|UNSAFE' \
       || journalctl -u "$1" -n 50 --no-pager -o cat
     exit 1
@@ -433,6 +455,7 @@ install_credentials
 # Then strictly in order, never in parallel: each package resolves its credentials when its service
 # starts (`--prestart`), importing what it needs from its peers' export/, and refuses to start
 # (MISSING) if a peer has not published it yet.
+extend_start_timeouts
 starter_service wazuh-indexer
 wait_for_indexer
 run_indexer_security_init
