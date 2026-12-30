@@ -1,3 +1,5 @@
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -123,3 +125,35 @@ def test_purge_build_credentials_script_gives_no_stdin_to_the_resolvers():
     assert '"${INDEXER_RESOLVER}" --clear < /dev/null' in script
     assert '"${MANAGER_RESOLVER}" --clear -H "${MANAGER_HOME}" < /dev/null' in script
     assert '"${DASHBOARD_RESOLVER}" --clear < /dev/null' in script
+
+
+def test_purge_build_credentials_script_removes_only_the_engine_start_status(tmp_path: Path):
+    # The real script, with its absolute paths moved under tmp_path.
+    script = re.sub(r"(?<![\w}])/(etc|var|usr)/", rf"{tmp_path}/\1/", PURGE_BUILD_CREDENTIALS_SCRIPT.read_text())
+    for tool, code in (
+        ("usr/share/wazuh-indexer/bin/resolve-credentials.sh", 0),
+        ("var/wazuh-manager/bin/wazuh-manager-resolve-credentials", 0),
+        ("usr/share/wazuh-dashboard/bin/resolve-credentials", 0),
+        ("usr/share/wazuh-indexer/jdk/bin/keytool", 1),  # The CA is not in the truststore.
+    ):
+        (tmp_path / tool).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / tool).write_text(f"#!/bin/bash\nexit {code}\n")
+        (tmp_path / tool).chmod(0o755)
+    users = tmp_path / "etc/wazuh-indexer/wazuh-indexer-security/internal_users.yml"
+    users.parent.mkdir(parents=True)
+    users.write_text(
+        "${WAZUH_INDEXER_ADMIN_PASSWORD} ${WAZUH_INDEXER_KIBANASERVER_PASSWORD} ${WAZUH_INDEXER_MANAGER_PASSWORD}"
+    )
+    store = tmp_path / "var/wazuh-manager/data/store"
+    status = store / "engine/status/0"
+    # Installed by the package: the engine does not start without it.
+    schema = store / "schema/wazuh-logpar-overrides/0"
+    for document in (status, schema):
+        document.parent.mkdir(parents=True)
+        document.write_text("{}")
+
+    result = subprocess.run(["bash"], input=script, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert not status.exists()
+    assert schema.exists()

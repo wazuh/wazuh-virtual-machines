@@ -16,6 +16,9 @@
 #
 # WORKAROUND (until the manager's --clear covers it; remove it then, the verification below keeps
 # checking the result): remove the Server API JWT signing keypair.
+#
+# It also removes the start status of the manager's engine. It is not a credential, but it is
+# build-time state too, and this script already runs in both images with every service stopped.
 
 set -euo pipefail
 
@@ -36,6 +39,7 @@ MANAGER_RBAC_DB="${MANAGER_HOME}/api/configuration/security/rbac.db"
 MANAGER_KEYSTORE_DIR="${MANAGER_HOME}/queue/keystore"
 MANAGER_API_JWT_PRIVATE="${MANAGER_HOME}/api/configuration/security/private_key.pem"
 MANAGER_API_JWT_PUBLIC="${MANAGER_HOME}/api/configuration/security/public_key.pem"
+MANAGER_ENGINE_START_STATUS="${MANAGER_HOME}/data/store/engine/status/0"
 INDEXER_KEYTOOL="/usr/share/wazuh-indexer/jdk/bin/keytool"
 INDEXER_JDK_CA_ALIAS="wazuh-root-ca"
 INDEXER_JDK_CACERTS_PASS="changeit"
@@ -61,12 +65,20 @@ echo "Clearing the credentials resolved at build time"
 echo "Removing the Server API JWT signing keypair created at build time"
 rm -f "${MANAGER_API_JWT_PRIVATE}" "${MANAGER_API_JWT_PUBLIC}"
 
+# The engine takes a start as its first one only if this document does not exist. Left in the image,
+# the first boot logs the expected "No active routes available" line at WARNING instead of INFO.
+# Only this document: the rest of data/store holds the schemas the package installs, and the engine
+# does not start without them.
+echo "Removing the engine start status created at build time"
+rm -f "${MANAGER_ENGINE_START_STATUS}"
+
 echo "Verifying that nothing resolved at build time is left"
 leftovers=()
 # Each package keeps its files in its own directory; /etc/wazuh belongs to the 4.x layout.
 [ -e /etc/wazuh ] && leftovers+=("/etc/wazuh")
 [ -e "${INDEXER_MARKER}" ] && leftovers+=("${INDEXER_MARKER}")
 [ -e "${MANAGER_RBAC_DB}" ] && leftovers+=("${MANAGER_RBAC_DB}")
+[ -e "${MANAGER_ENGINE_START_STATUS}" ] && leftovers+=("${MANAGER_ENGINE_START_STATUS}")
 for dir in "${MANAGER_KEYSTORE_DIR}" \
            "${INDEXER_CONF}/ca" "${INDEXER_CONF}/export" \
            "${MANAGER_CONF}/ca" "${MANAGER_CONF}/export" \
