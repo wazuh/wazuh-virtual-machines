@@ -90,7 +90,6 @@ jobs:
           sudo python3 -m venv /opt/ansible-venv
           sudo /opt/ansible-venv/bin/pip install ansible-core==2.16 pyyaml
           echo "/opt/ansible-venv/bin" >> "$GITHUB_PATH"
-          /opt/ansible-venv/bin/ansible-galaxy collection install community.general
 
       - name: Checkout wazuh/wazuh-virtual-machines repository
         uses: actions/checkout@v4
